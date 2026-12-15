@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Play, Plus, Search, X } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Clock, Flame, Play, Plus, Search, X } from "lucide-react";
 import {
   apiFetch,
   ContinueWatchingItem,
@@ -11,8 +11,15 @@ import {
   Tag,
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
-import { CourseCard } from "@/components/CourseCard";
-import { formatDuration } from "@/lib/format";
+import { CourseCard, PriorityValue } from "@/components/CourseCard";
+import { formatDuration, formatHumanDuration } from "@/lib/format";
+
+interface WeeklyStats {
+  streak_days: number;
+  lessons_completed_week: number;
+  seconds_studied_week: number;
+  active_days_week: number;
+}
 
 interface SearchResponse {
   courses: CourseSummary[];
@@ -31,8 +38,15 @@ export default function DashboardPage() {
   const { user, loading } = useAuth();
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [continueList, setContinueList] = useState<ContinueWatchingItem[]>([]);
+  const [weeklyStats, setWeeklyStats] = useState<WeeklyStats | null>(null);
   const [tags, setTags] = useState<Tag[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [priorityFilter, setPriorityFilter] = useState<string>("all");
+  const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(() => {
+    if (typeof window === "undefined") return 45;
+    const saved = Number(localStorage.getItem("tg_cursos_daily_goal"));
+    return saved > 0 ? saved : 45;
+  });
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResponse | null>(null);
@@ -43,20 +57,43 @@ export default function DashboardPage() {
     setFetching(true);
     const params = new URLSearchParams();
     if (statusFilter !== "all") params.set("status", statusFilter);
+    if (priorityFilter !== "all") params.set("priority", priorityFilter);
     if (selectedTag) params.set("tag_id", selectedTag);
 
     Promise.all([
       apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`),
       apiFetch<ContinueWatchingItem[]>("/api/courses/continue-watching"),
       apiFetch<Tag[]>("/api/courses/tags"),
+      apiFetch<WeeklyStats>("/api/courses/stats/weekly").catch(() => null),
     ])
-      .then(([c, cw, t]) => {
+      .then(([c, cw, t, st]) => {
         setCourses(c);
         setContinueList(cw);
         setTags(t);
+        setWeeklyStats(st);
       })
       .finally(() => setFetching(false));
-  }, [user, statusFilter, selectedTag]);
+  }, [user, statusFilter, priorityFilter, selectedTag]);
+
+  async function handlePriorityChange(courseId: string, priority: PriorityValue) {
+    await apiFetch(`/api/courses/${courseId}/priority`, {
+      method: "PUT",
+      body: JSON.stringify({ priority }),
+    });
+    const params = new URLSearchParams();
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    if (priorityFilter !== "all") params.set("priority", priorityFilter);
+    if (selectedTag) params.set("tag_id", selectedTag);
+    const updated = await apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`);
+    setCourses(updated);
+  }
+
+  function handleDailyGoalChange(minutes: number) {
+    setDailyGoalMinutes(minutes);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("tg_cursos_daily_goal", String(minutes));
+    }
+  }
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -181,6 +218,48 @@ export default function DashboardPage() {
         </section>
       ) : (
         <>
+          {/* Weekly Study Summary (Streak) */}
+          {weeklyStats && (
+            <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+                  <Flame className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[11px] text-[var(--p-muted)]">Sequência de estudos</p>
+                  <p className="font-mono-num text-base font-medium text-white">
+                    {weeklyStats.streak_days} {weeklyStats.streak_days === 1 ? "dia" : "dias"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+                  <CheckCircle2 className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[11px] text-[var(--p-muted)]">Concluídas (últimos 7 dias)</p>
+                  <p className="font-mono-num text-base font-medium text-white">
+                    {weeklyStats.lessons_completed_week}{" "}
+                    {weeklyStats.lessons_completed_week === 1 ? "aula" : "aulas"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+                  <Clock className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[11px] text-[var(--p-muted)]">Tempo estudado na semana</p>
+                  <p className="font-mono-num text-base font-medium text-white">
+                    {formatHumanDuration(weeklyStats.seconds_studied_week)}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Continue Watching */}
           {continueList.length > 0 && (
             <section className="space-y-4">
@@ -193,7 +272,7 @@ export default function DashboardPage() {
                   return (
                     <Link
                       key={item.lesson_id}
-                      href={`/courses/${item.course_id}?lesson=${item.lesson_id}`}
+                      href={`/courses/${item.course_id}?lesson=${item.lesson_id}&play=1`}
                       className="card-interactive group flex items-center gap-4 p-3.5"
                     >
                       <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-[6px] bg-[#141414]">
@@ -266,6 +345,35 @@ export default function DashboardPage() {
                     {tab.label}
                   </button>
                 ))}
+
+                <span className="mx-1 hidden h-4 w-px bg-[var(--p-border)] sm:inline-block" aria-hidden="true" />
+
+                <select
+                  aria-label="Filtrar por prioridade"
+                  value={priorityFilter}
+                  onChange={(e) => setPriorityFilter(e.target.value)}
+                  className="min-h-[36px] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] px-3 text-xs text-white/90 outline-none focus:border-[var(--p-accent)] cursor-pointer"
+                >
+                  <option value="all">Todas prioridades</option>
+                  <option value="queued">Minha fila</option>
+                  <option value="high">Foco atual</option>
+                  <option value="medium">Próximos</option>
+                  <option value="low">Na fila</option>
+                </select>
+
+                <select
+                  aria-label="Ritmo diário para estimativa de conclusão"
+                  value={dailyGoalMinutes}
+                  onChange={(e) => handleDailyGoalChange(Number(e.target.value))}
+                  title="Ritmo diário usado para calcular os dias restantes de cada curso"
+                  className="font-mono-num min-h-[36px] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] px-3 text-xs text-[var(--p-muted)] outline-none focus:border-[var(--p-accent)] cursor-pointer"
+                >
+                  <option value={30}>Ritmo: 30m/dia</option>
+                  <option value={45}>Ritmo: 45m/dia</option>
+                  <option value={60}>Ritmo: 1h/dia</option>
+                  <option value={90}>Ritmo: 1h30/dia</option>
+                  <option value={120}>Ritmo: 2h/dia</option>
+                </select>
               </div>
 
               {tags.length > 0 && (
@@ -321,7 +429,12 @@ export default function DashboardPage() {
             ) : (
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {courses.map((course) => (
-                  <CourseCard key={course.id} course={course} />
+                  <CourseCard
+                    key={course.id}
+                    course={course}
+                    dailyMinutesGoal={dailyGoalMinutes}
+                    onPriorityChange={handlePriorityChange}
+                  />
                 ))}
               </div>
             )}

@@ -172,6 +172,20 @@ h1, h2, h3 {
   border-color: var(--p-accent);
 }
 
+/* Remove duplicate native clear icon on search inputs */
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Consistent dark native select menus on Windows/Linux */
+select,
+option {
+  background-color: var(--p-surface);
+  color: var(--p-ink);
+  color-scheme: dark;
+}
+
 /* Subtle entrance on load (respects reduced motion) */
 @keyframes enterUp {
   from {

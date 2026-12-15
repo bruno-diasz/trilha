@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user, require_admin
 from app.config import settings
@@ -186,6 +187,52 @@ async def update_progress(
     )
 
 
+@router.get("/notes/all")
+async def list_all_user_notes(
+    course_id: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = (
+        select(LessonNote)
+        .options(selectinload(LessonNote.lesson).selectinload(Lesson.course))
+        .where(LessonNote.user_id == current_user.id)
+        .order_by(LessonNote.created_at.desc())
+    )
+    res = await db.execute(stmt)
+    notes = res.scalars().all()
+
+    term = q.strip().lower() if q else ""
+    items = []
+    for n in notes:
+        if not n.lesson or not n.lesson.course:
+            continue
+        if course_id and n.lesson.course_id != course_id:
+            continue
+        if term:
+            haystack = " ".join(
+                filter(None, [n.content, n.lesson.title, n.lesson.lesson_code, n.lesson.course.title])
+            ).lower()
+            if term not in haystack:
+                continue
+        items.append(
+            {
+                "id": n.id,
+                "course_id": n.lesson.course_id,
+                "course_title": n.lesson.course.title,
+                "lesson_id": n.lesson_id,
+                "lesson_code": n.lesson.lesson_code,
+                "lesson_title": n.lesson.title,
+                "timestamp_seconds": n.timestamp_seconds,
+                "content": n.content,
+                "created_at": n.created_at,
+                "updated_at": n.updated_at,
+            }
+        )
+    return items
+
+
 @router.get("/{lesson_id}/notes", response_model=list[NoteOut])
 async def list_notes(
     lesson_id: str,
@@ -261,6 +308,39 @@ async def delete_note(
         raise HTTPException(status_code=404, detail="Anotação não encontrada")
     await db.delete(note)
     await db.commit()
+
+
+@router.post("/modules/{module_id}/offline")
+async def start_module_offline_cache(
+    module_id: str,
+    _: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Lesson)
+        .where(Lesson.module_id == module_id, Lesson.is_hidden == False)  # noqa: E712
+        .order_by(Lesson.sort_order.asc())
+    )
+    lessons = res.scalars().all()
+    if not lessons:
+        raise HTTPException(status_code=404, detail="Módulo sem aulas visíveis")
+
+    queued = 0
+    already_cached = 0
+    for lesson in lessons:
+        if lesson.is_cached_offline and lesson.local_file_path:
+            if (settings.offline_path / lesson.local_file_path).exists():
+                already_cached += 1
+                continue
+        enqueue_offline_download(lesson.id)
+        queued += 1
+
+    return {
+        "module_id": module_id,
+        "queued": queued,
+        "already_cached": already_cached,
+        "total": len(lessons),
+    }
 
 
 @router.post("/{lesson_id}/offline")

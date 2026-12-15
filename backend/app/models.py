@@ -51,6 +51,9 @@ class User(Base):
     notes: Mapped[list["LessonNote"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    course_priorities: Mapped[list["UserCoursePriority"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class TelegramConfig(Base):
@@ -102,6 +105,9 @@ class Course(Base):
     )
     tags: Mapped[list["Tag"]] = relationship(
         secondary=course_tags, back_populates="courses"
+    )
+    user_priorities: Mapped[list["UserCoursePriority"]] = relationship(
+        back_populates="course", cascade="all, delete-orphan"
     )
 
 
@@ -219,3 +225,23 @@ class LessonNote(Base):
 
     user: Mapped["User"] = relationship(back_populates="notes")
     lesson: Mapped["Lesson"] = relationship(back_populates="notes")
+
+
+class UserCoursePriority(Base):
+    __tablename__ = "user_course_priorities"
+    __table_args__ = (
+        UniqueConstraint("user_id", "course_id", name="uq_user_course_priority"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    course_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("courses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    priority: Mapped[str] = mapped_column(String(20), nullable=False)  # high | medium | low
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    user: Mapped["User"] = relationship(back_populates="course_priorities")
+    course: Mapped["Course"] = relationship(back_populates="user_priorities")

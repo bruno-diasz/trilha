@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -9,11 +10,12 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user, require_admin
 from app.config import settings
 from app.database import get_db
-from app.models import Course, Lesson, LessonProgress, Module, Tag, User
+from app.models import Course, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
 from app.schemas import (
     AttachmentOut,
     ContinueWatchingItem,
     CourseDetailOut,
+    CoursePriorityRequest,
     CourseSummaryOut,
     CourseUpdateRequest,
     LessonOut,
@@ -38,6 +40,7 @@ def _build_course_summary(
     course: Course,
     progress_map: dict[str, LessonProgress],
     include_hidden: bool = False,
+    priority: Optional[str] = None,
 ) -> CourseSummaryOut:
     visible_lessons = [l for l in course.lessons if include_hidden or not l.is_hidden]
     total_lessons = len(visible_lessons)
@@ -85,6 +88,7 @@ def _build_course_summary(
         total_duration_seconds=total_duration,
         remaining_duration_seconds=remaining_duration,
         status=course_status,
+        priority=priority,
         last_lesson_id=last_lesson_id,
         last_lesson_title=last_lesson_title,
         last_watched_at=last_watched,
@@ -94,6 +98,14 @@ def _build_course_summary(
 async def _load_user_progress_map(db: AsyncSession, user_id: str) -> dict[str, LessonProgress]:
     res = await db.execute(select(LessonProgress).where(LessonProgress.user_id == user_id))
     return {p.lesson_id: p for p in res.scalars().all()}
+
+
+async def _load_user_priority_map(db: AsyncSession, user_id: str) -> dict[str, str]:
+    res = await db.execute(select(UserCoursePriority).where(UserCoursePriority.user_id == user_id))
+    return {p.course_id: p.priority for p in res.scalars().all()}
+
+
+PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
 
 
 @router.get("/tags", response_model=list[TagOut])
@@ -133,6 +145,61 @@ async def delete_tag(
         raise HTTPException(status_code=404, detail="Tag não encontrada")
     await db.delete(tag)
     await db.commit()
+
+
+@router.get("/stats/weekly")
+async def weekly_study_stats(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(LessonProgress)
+        .options(selectinload(LessonProgress.lesson))
+        .where(LessonProgress.user_id == current_user.id)
+    )
+    entries = res.scalars().all()
+
+    now = datetime.now(timezone.utc)
+    week_ago = now - timedelta(days=7)
+
+    lessons_completed_week = 0
+    seconds_studied_week = 0
+    active_dates: set = set()
+
+    for prog in entries:
+        watched_dt = prog.last_watched_at
+        if watched_dt:
+            if watched_dt.tzinfo is None:
+                watched_dt = watched_dt.replace(tzinfo=timezone.utc)
+            active_dates.add(watched_dt.date())
+            if watched_dt >= week_ago:
+                if prog.is_completed and prog.lesson:
+                    seconds_studied_week += prog.lesson.duration_seconds or prog.position_seconds
+                else:
+                    seconds_studied_week += prog.position_seconds
+
+        comp_dt = prog.completed_at
+        if prog.is_completed and comp_dt:
+            if comp_dt.tzinfo is None:
+                comp_dt = comp_dt.replace(tzinfo=timezone.utc)
+            active_dates.add(comp_dt.date())
+            if comp_dt >= week_ago:
+                lessons_completed_week += 1
+
+    # Compute consecutive study streak up to today (or yesterday if user hasn't studied today yet)
+    today = now.date()
+    streak_days = 0
+    cursor = today if today in active_dates else today - timedelta(days=1)
+    while cursor in active_dates:
+        streak_days += 1
+        cursor -= timedelta(days=1)
+
+    return {
+        "streak_days": streak_days,
+        "lessons_completed_week": lessons_completed_week,
+        "seconds_studied_week": seconds_studied_week,
+        "active_days_week": sum(1 for d in active_dates if d >= week_ago.date()),
+    }
 
 
 @router.get("/continue-watching", response_model=list[ContinueWatchingItem])
@@ -233,6 +300,7 @@ async def search_catalog(
 @router.get("", response_model=list[CourseSummaryOut])
 async def list_courses(
     status_filter: Optional[str] = Query(default=None, alias="status"),
+    priority_filter: Optional[str] = Query(default=None, alias="priority"),
     tag_id: Optional[str] = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -245,13 +313,56 @@ async def list_courses(
     )
     courses = res.scalars().all()
     progress_map = await _load_user_progress_map(db, current_user.id)
+    priority_map = await _load_user_priority_map(db, current_user.id)
 
-    summaries = [_build_course_summary(c, progress_map) for c in courses]
+    summaries = [
+        _build_course_summary(c, progress_map, priority=priority_map.get(c.id))
+        for c in courses
+    ]
     if status_filter in {"not_started", "in_progress", "completed"}:
         summaries = [s for s in summaries if s.status == status_filter]
+    if priority_filter == "queued":
+        summaries = [s for s in summaries if s.priority in PRIORITY_RANK]
+    elif priority_filter in PRIORITY_RANK:
+        summaries = [s for s in summaries if s.priority == priority_filter]
     if tag_id:
         summaries = [s for s in summaries if any(t.id == tag_id for t in s.tags)]
+
+    # Sort prioritized courses first (high -> medium -> low -> unprioritized), preserving relative order
+    summaries.sort(key=lambda s: PRIORITY_RANK.get(s.priority or "", 99))
     return summaries
+
+
+@router.put("/{course_id}/priority")
+async def set_course_priority(
+    course_id: str,
+    body: CoursePriorityRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    existing = (
+        await db.execute(
+            select(UserCoursePriority).where(
+                UserCoursePriority.user_id == current_user.id,
+                UserCoursePriority.course_id == course_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if body.priority is None:
+        if existing:
+            await db.delete(existing)
+    elif existing:
+        existing.priority = body.priority
+    else:
+        db.add(UserCoursePriority(user_id=current_user.id, course_id=course_id, priority=body.priority))
+
+    await db.commit()
+    return {"course_id": course_id, "priority": body.priority}
 
 
 @router.get("/{course_id}", response_model=CourseDetailOut)

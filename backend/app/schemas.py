@@ -169,6 +169,7 @@ class CourseSummaryOut(BaseModel):
     total_duration_seconds: int = 0
     remaining_duration_seconds: int = 0
     status: str = "not_started"  # not_started | in_progress | completed
+    priority: Optional[str] = None  # high | medium | low
     last_lesson_id: Optional[str] = None
     last_lesson_title: Optional[str] = None
     last_watched_at: Optional[datetime] = None
@@ -183,6 +184,10 @@ class CourseUpdateRequest(BaseModel):
     description: Optional[str] = None
     tag_ids: Optional[list[str]] = None
     is_archived: Optional[bool] = None
+
+
+class CoursePriorityRequest(BaseModel):
+    priority: Optional[str] = Field(default=None, pattern="^(high|medium|low)$")
 
 
 class ModuleCreateRequest(BaseModel):

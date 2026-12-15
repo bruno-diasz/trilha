@@ -156,6 +156,7 @@ export interface CourseSummary {
   total_duration_seconds: number;
   remaining_duration_seconds: number;
   status: "not_started" | "in_progress" | "completed";
+  priority?: "high" | "medium" | "low" | null;
   last_lesson_id?: string | null;
   last_lesson_title?: string | null;
   last_watched_at?: string | null;

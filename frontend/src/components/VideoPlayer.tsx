@@ -6,8 +6,11 @@ import {
   Check,
   Download,
   HardDrive,
+  PanelRightClose,
+  PanelRightOpen,
   RotateCcw,
   RotateCw,
+  SkipBack,
   SkipForward,
 } from "lucide-react";
 import { apiFetch, Lesson, lessonStreamUrl } from "@/lib/api";
@@ -17,8 +20,14 @@ const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
 interface VideoPlayerProps {
   lesson: Lesson;
+  autoStart?: boolean;
+  initialTimeSeconds?: number | null;
+  theaterMode?: boolean;
+  onToggleTheater?: () => void;
+  hasPrev: boolean;
   hasNext: boolean;
   onProgressUpdated: (lessonId: string, position: number, isCompleted: boolean) => void;
+  onPrevLesson: () => void;
   onNextLesson: () => void;
   onTimeRefReady?: (getTime: () => number, seekTo: (sec: number) => void) => void;
   onOfflineStatusChange?: () => void;
@@ -26,8 +35,14 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   lesson,
+  autoStart = false,
+  initialTimeSeconds = null,
+  theaterMode = false,
+  onToggleTheater,
+  hasPrev,
   hasNext,
   onProgressUpdated,
+  onPrevLesson,
   onNextLesson,
   onTimeRefReady,
   onOfflineStatusChange,
@@ -117,6 +132,21 @@ export function VideoPlayer({
       } else if (e.key.toLowerCase() === "f") {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         else vid.requestFullscreen().catch(() => {});
+      } else if (e.key.toLowerCase() === "t" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (onToggleTheater) {
+          e.preventDefault();
+          onToggleTheater();
+        }
+      } else if (e.shiftKey && e.key.toLowerCase() === "n") {
+        if (hasNext) {
+          e.preventDefault();
+          onNextLesson();
+        }
+      } else if (e.shiftKey && e.key.toLowerCase() === "p") {
+        if (hasPrev) {
+          e.preventDefault();
+          onPrevLesson();
+        }
       } else if (e.key === ">") {
         const idx = SPEEDS.indexOf(speed);
         if (idx < SPEEDS.length - 1) setSpeed(SPEEDS[idx + 1]);
@@ -127,7 +157,7 @@ export function VideoPlayer({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [speed]);
+  }, [speed, hasNext, hasPrev, onNextLesson, onPrevLesson, onToggleTheater]);
 
   useEffect(() => {
     if (countdown === null) return;
@@ -177,9 +207,16 @@ export function VideoPlayer({
     const vid = videoRef.current;
     if (!vid) return;
     vid.playbackRate = speed;
-    const savedPos = lesson.progress.position_seconds || 0;
-    if (savedPos > 3 && savedPos < (vid.duration || Infinity) - 5) {
-      vid.currentTime = savedPos;
+    if (initialTimeSeconds !== null && initialTimeSeconds >= 0) {
+      vid.currentTime = Math.min(initialTimeSeconds, vid.duration || initialTimeSeconds);
+    } else {
+      const savedPos = lesson.progress.position_seconds || 0;
+      if (savedPos > 3 && savedPos < (vid.duration || Infinity) - 5) {
+        vid.currentTime = savedPos;
+      }
+    }
+    if (autoStart) {
+      vid.play().catch(() => {});
     }
   }
 
@@ -362,9 +399,32 @@ export function VideoPlayer({
             {lesson.progress.is_completed ? "Aula concluída" : "Marcar como concluída"}
           </button>
 
+          {onToggleTheater && (
+            <button
+              type="button"
+              onClick={onToggleTheater}
+              className="btn-secondary hidden !min-h-[34px] !px-2.5 text-xs lg:inline-flex"
+              title="Modo teatro (T)"
+            >
+              {theaterMode ? (
+                <PanelRightOpen className="h-3.5 w-3.5" />
+              ) : (
+                <PanelRightClose className="h-3.5 w-3.5" />
+              )}
+              {theaterMode ? "Modo padrão" : "Modo teatro"}
+            </button>
+          )}
+
+          {hasPrev && (
+            <button onClick={onPrevLesson} className="btn-secondary !min-h-[34px] !px-3 text-xs">
+              <SkipBack className="h-3.5 w-3.5" />
+              Anterior
+            </button>
+          )}
+
           {hasNext && (
             <button onClick={onNextLesson} className="btn-primary !min-h-[34px] !px-3 text-xs">
-              Próxima aula
+              Próxima
               <SkipForward className="h-3.5 w-3.5" />
             </button>
           )}
@@ -372,7 +432,7 @@ export function VideoPlayer({
       </div>
 
       <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
-        Atalhos: Espaço (play/pause) · J/L (±10s) · &lt;/&gt; (velocidade) · F (tela cheia)
+        Atalhos: Espaço (play/pause) · J/L (±10s) · Shift+P/N (anterior/próxima) · T (teatro) · &lt;/&gt; (velocidade) · F (tela cheia)
         {lesson.duration_seconds > 0 && ` · Duração ${formatDuration(lesson.duration_seconds)}`}
       </p>
     </div>
