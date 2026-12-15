@@ -1,0 +1,209 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
+
+from app.config import settings
+from app.models import Course, Lesson, LessonAttachment, Module
+from app.services.course_parser import (
+    RawTelegramMessage,
+    clean_text,
+    parse_course_messages,
+)
+from app.services.telegram_client import telegram_manager
+
+
+def _extract_raw_message(tg_msg) -> RawTelegramMessage:
+    text = tg_msg.message or ""
+    has_video = bool(tg_msg.video)
+    has_document = bool(tg_msg.document)
+    file_name: Optional[str] = None
+    mime_type: Optional[str] = None
+    file_size = 0
+    duration = 0
+
+    if tg_msg.document:
+        doc = tg_msg.document
+        mime_type = getattr(doc, "mime_type", None)
+        file_size = getattr(doc, "size", 0) or 0
+        for attr in getattr(doc, "attributes", []) or []:
+            if isinstance(attr, DocumentAttributeFilename):
+                file_name = attr.file_name
+            elif isinstance(attr, DocumentAttributeVideo):
+                duration = int(getattr(attr, "duration", 0) or 0)
+                has_video = True
+
+    return RawTelegramMessage(
+        message_id=tg_msg.id,
+        text=text,
+        has_video=has_video,
+        has_document=has_document,
+        file_name=file_name,
+        mime_type=mime_type,
+        file_size_bytes=file_size,
+        duration_seconds=duration,
+    )
+
+
+async def import_or_sync_course(
+    db: AsyncSession,
+    chat_id: int,
+    custom_title: Optional[str] = None,
+    description: Optional[str] = None,
+) -> dict:
+    client = await telegram_manager.get_client(db)
+    if not await client.is_user_authorized():
+        raise RuntimeError("Conecte sua conta do Telegram antes de importar cursos.")
+
+    entity = await client.get_entity(chat_id)
+    chat_title = clean_text(custom_title or getattr(entity, "title", None) or f"Curso {chat_id}")
+
+    result = await db.execute(select(Course).where(Course.telegram_chat_id == chat_id))
+    course = result.scalar_one_or_none()
+    is_new_course = course is None
+
+    if course is None:
+        course = Course(
+            telegram_chat_id=chat_id,
+            title=chat_title,
+            description=description,
+            last_synced_message_id=0,
+        )
+        db.add(course)
+        await db.flush()
+
+        try:
+            cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
+            downloaded = await client.download_profile_photo(entity, file=str(cover_file))
+            if downloaded:
+                course.cover_path = Path(downloaded).name
+        except Exception:
+            pass
+
+    min_id = course.last_synced_message_id or 0
+    raw_messages: list[RawTelegramMessage] = []
+    tg_msg_map: dict[int, object] = {}
+    first_photo_msg = None
+    max_seen_id = min_id
+
+    async for tg_msg in client.iter_messages(entity, min_id=min_id, reverse=True):
+        if tg_msg.id > max_seen_id:
+            max_seen_id = tg_msg.id
+        if first_photo_msg is None and getattr(tg_msg, "photo", None):
+            first_photo_msg = tg_msg
+        raw = _extract_raw_message(tg_msg)
+        raw_messages.append(raw)
+        if raw.has_video or (raw.mime_type and raw.mime_type.startswith("video/")):
+            tg_msg_map[tg_msg.id] = tg_msg
+
+    # If group had no profile photo, use the first posted photo message as course cover
+    if not course.cover_path and first_photo_msg is not None:
+        try:
+            cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
+            downloaded = await client.download_media(first_photo_msg, file=str(cover_file))
+            if downloaded:
+                course.cover_path = Path(downloaded).name
+        except Exception:
+            pass
+
+    parsed_modules = parse_course_messages(raw_messages)
+
+    existing_lessons_res = await db.execute(
+        select(Lesson.telegram_message_id).where(Lesson.course_id == course.id)
+    )
+    existing_msg_ids = set(existing_lessons_res.scalars().all())
+
+    existing_modules_res = await db.execute(
+        select(Module).where(Module.course_id == course.id).order_by(Module.sort_order.asc())
+    )
+    existing_modules = list(existing_modules_res.scalars().all())
+    next_module_order = len(existing_modules)
+    next_lesson_order = len(existing_msg_ids)
+
+    modules_created = 0
+    lessons_added = 0
+    attachments_added = 0
+
+    for p_mod in parsed_modules:
+        new_lessons = [l for l in p_mod.lessons if l.telegram_message_id not in existing_msg_ids]
+        if not new_lessons:
+            continue
+
+        target_module: Optional[Module] = None
+        if not is_new_course and p_mod.source_message_id is None and existing_modules:
+            target_module = existing_modules[-1]
+        else:
+            target_module = Module(
+                course_id=course.id,
+                title=p_mod.title,
+                sort_order=next_module_order,
+                source_message_id=p_mod.source_message_id,
+            )
+            db.add(target_module)
+            await db.flush()
+            existing_modules.append(target_module)
+            next_module_order += 1
+            modules_created += 1
+
+        for p_lesson in new_lessons:
+            thumb_name: Optional[str] = None
+            tg_msg = tg_msg_map.get(p_lesson.telegram_message_id)
+            if tg_msg is not None:
+                try:
+                    thumb_dest = settings.thumbs_path / f"lesson_{course.id}_{p_lesson.telegram_message_id}.jpg"
+                    dl = await client.download_media(tg_msg, thumb=-1, file=str(thumb_dest))
+                    if dl:
+                        thumb_name = Path(dl).name
+                        if not course.cover_path:
+                            course.cover_path = thumb_name
+                except Exception:
+                    pass
+
+            lesson = Lesson(
+                course_id=course.id,
+                module_id=target_module.id,
+                telegram_message_id=p_lesson.telegram_message_id,
+                lesson_code=p_lesson.lesson_code,
+                title=p_lesson.title,
+                description_caption=p_lesson.description_caption,
+                duration_seconds=p_lesson.duration_seconds,
+                file_size_bytes=p_lesson.file_size_bytes,
+                mime_type=p_lesson.mime_type,
+                file_name=p_lesson.file_name,
+                thumbnail_path=thumb_name,
+                sort_order=next_lesson_order,
+            )
+            db.add(lesson)
+            await db.flush()
+            existing_msg_ids.add(p_lesson.telegram_message_id)
+            next_lesson_order += 1
+            lessons_added += 1
+
+            for p_att in p_lesson.attachments:
+                att = LessonAttachment(
+                    lesson_id=lesson.id,
+                    telegram_message_id=p_att.telegram_message_id,
+                    title=p_att.title,
+                    file_name=p_att.file_name,
+                    mime_type=p_att.mime_type,
+                    file_size_bytes=p_att.file_size_bytes,
+                    external_url=p_att.external_url,
+                )
+                db.add(att)
+                attachments_added += 1
+
+    course.last_synced_message_id = max_seen_id
+    course.last_synced_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    return {
+        "course_id": course.id,
+        "title": course.title,
+        "modules_created": modules_created,
+        "lessons_added": lessons_added,
+        "attachments_added": attachments_added,
+        "last_synced_message_id": max_seen_id,
+    }

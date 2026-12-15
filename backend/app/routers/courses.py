@@ -1,0 +1,489 @@
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.auth import get_current_user, require_admin
+from app.config import settings
+from app.database import get_db
+from app.models import Course, Lesson, LessonProgress, Module, Tag, User
+from app.schemas import (
+    AttachmentOut,
+    ContinueWatchingItem,
+    CourseDetailOut,
+    CourseSummaryOut,
+    CourseUpdateRequest,
+    LessonOut,
+    ModuleCreateRequest,
+    ModuleOut,
+    ModuleUpdateRequest,
+    ProgressOut,
+    SearchResultOut,
+    TagCreate,
+    TagOut,
+)
+from app.services.course_parser import is_browser_playable
+
+router = APIRouter(prefix="/api/courses", tags=["courses"])
+
+
+def _cover_url(path: Optional[str]) -> Optional[str]:
+    return f"/api/media/thumbs/{path}" if path else None
+
+
+def _build_course_summary(
+    course: Course,
+    progress_map: dict[str, LessonProgress],
+    include_hidden: bool = False,
+) -> CourseSummaryOut:
+    visible_lessons = [l for l in course.lessons if include_hidden or not l.is_hidden]
+    total_lessons = len(visible_lessons)
+    completed_lessons = 0
+    total_duration = 0
+    remaining_duration = 0
+    last_watched = None
+    last_lesson_id = None
+    last_lesson_title = None
+
+    for lesson in visible_lessons:
+        total_duration += lesson.duration_seconds
+        prog = progress_map.get(lesson.id)
+        if prog and prog.is_completed:
+            completed_lessons += 1
+        else:
+            watched_pos = prog.position_seconds if prog else 0
+            remaining_duration += max(0, lesson.duration_seconds - watched_pos)
+
+        if prog and prog.last_watched_at:
+            if last_watched is None or prog.last_watched_at > last_watched:
+                last_watched = prog.last_watched_at
+                last_lesson_id = lesson.id
+                last_lesson_title = lesson.title
+
+    pct = round((completed_lessons / total_lessons) * 100, 1) if total_lessons > 0 else 0.0
+    if total_lessons > 0 and completed_lessons == total_lessons:
+        course_status = "completed"
+    elif completed_lessons > 0 or last_watched is not None:
+        course_status = "in_progress"
+    else:
+        course_status = "not_started"
+
+    return CourseSummaryOut(
+        id=course.id,
+        telegram_chat_id=course.telegram_chat_id,
+        title=course.title,
+        description=course.description,
+        cover_url=_cover_url(course.cover_path),
+        last_synced_at=course.last_synced_at,
+        tags=[TagOut.model_validate(t) for t in course.tags],
+        total_lessons=total_lessons,
+        completed_lessons=completed_lessons,
+        progress_percent=pct,
+        total_duration_seconds=total_duration,
+        remaining_duration_seconds=remaining_duration,
+        status=course_status,
+        last_lesson_id=last_lesson_id,
+        last_lesson_title=last_lesson_title,
+        last_watched_at=last_watched,
+    )
+
+
+async def _load_user_progress_map(db: AsyncSession, user_id: str) -> dict[str, LessonProgress]:
+    res = await db.execute(select(LessonProgress).where(LessonProgress.user_id == user_id))
+    return {p.lesson_id: p for p in res.scalars().all()}
+
+
+@router.get("/tags", response_model=list[TagOut])
+async def list_tags(
+    _: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(select(Tag).order_by(Tag.name.asc()))
+    return [TagOut.model_validate(t) for t in res.scalars().all()]
+
+
+@router.post("/tags", response_model=TagOut, status_code=status.HTTP_201_CREATED)
+async def create_tag(
+    body: TagCreate,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    name = body.name.strip()
+    existing = (await db.execute(select(Tag).where(Tag.name == name))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=400, detail="Tag já existe")
+    tag = Tag(name=name, color=body.color)
+    db.add(tag)
+    await db.commit()
+    await db.refresh(tag)
+    return TagOut.model_validate(tag)
+
+
+@router.delete("/tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_tag(
+    tag_id: str,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    tag = (await db.execute(select(Tag).where(Tag.id == tag_id))).scalar_one_or_none()
+    if not tag:
+        raise HTTPException(status_code=404, detail="Tag não encontrada")
+    await db.delete(tag)
+    await db.commit()
+
+
+@router.get("/continue-watching", response_model=list[ContinueWatchingItem])
+async def continue_watching(
+    limit: int = Query(default=6, ge=1, le=20),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(LessonProgress)
+        .options(selectinload(LessonProgress.lesson).selectinload(Lesson.course))
+        .where(LessonProgress.user_id == current_user.id)
+        .order_by(LessonProgress.last_watched_at.desc())
+    )
+    entries = res.scalars().all()
+
+    items: list[ContinueWatchingItem] = []
+    seen_courses: set[str] = set()
+    for prog in entries:
+        lesson = prog.lesson
+        if not lesson or lesson.is_hidden or not lesson.course or lesson.course.is_archived:
+            continue
+        if lesson.course_id in seen_courses:
+            continue
+        seen_courses.add(lesson.course_id)
+        pct = (
+            100.0
+            if prog.is_completed
+            else round(min(100.0, (prog.position_seconds / lesson.duration_seconds) * 100), 1)
+            if lesson.duration_seconds > 0
+            else 0.0
+        )
+        items.append(
+            ContinueWatchingItem(
+                course_id=lesson.course_id,
+                course_title=lesson.course.title,
+                cover_url=_cover_url(lesson.course.cover_path),
+                lesson_id=lesson.id,
+                lesson_code=lesson.lesson_code,
+                lesson_title=lesson.title,
+                position_seconds=prog.position_seconds,
+                duration_seconds=lesson.duration_seconds,
+                progress_percent=pct,
+                last_watched_at=prog.last_watched_at,
+            )
+        )
+        if len(items) >= limit:
+            break
+    return items
+
+
+@router.get("/search", response_model=SearchResultOut)
+async def search_catalog(
+    q: str = Query(min_length=1, max_length=120),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    term = q.strip().lower()
+    progress_map = await _load_user_progress_map(db, current_user.id)
+
+    res = await db.execute(
+        select(Course)
+        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .where(Course.is_archived == False)  # noqa: E712
+    )
+    all_courses = res.scalars().all()
+
+    matched_courses: list[CourseSummaryOut] = []
+    matched_lessons: list[dict] = []
+
+    for course in all_courses:
+        if term in course.title.lower() or (course.description and term in course.description.lower()):
+            matched_courses.append(_build_course_summary(course, progress_map))
+
+        for lesson in course.lessons:
+            if lesson.is_hidden:
+                continue
+            haystack = " ".join(
+                filter(None, [lesson.lesson_code, lesson.title, lesson.description_caption])
+            ).lower()
+            if term in haystack:
+                prog = progress_map.get(lesson.id)
+                matched_lessons.append(
+                    {
+                        "lesson_id": lesson.id,
+                        "course_id": course.id,
+                        "course_title": course.title,
+                        "lesson_code": lesson.lesson_code,
+                        "title": lesson.title,
+                        "duration_seconds": lesson.duration_seconds,
+                        "is_completed": bool(prog and prog.is_completed),
+                    }
+                )
+
+    return SearchResultOut(courses=matched_courses, lessons=matched_lessons[:40])
+
+
+@router.get("", response_model=list[CourseSummaryOut])
+async def list_courses(
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    tag_id: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Course)
+        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .where(Course.is_archived == False)  # noqa: E712
+        .order_by(Course.created_at.desc())
+    )
+    courses = res.scalars().all()
+    progress_map = await _load_user_progress_map(db, current_user.id)
+
+    summaries = [_build_course_summary(c, progress_map) for c in courses]
+    if status_filter in {"not_started", "in_progress", "completed"}:
+        summaries = [s for s in summaries if s.status == status_filter]
+    if tag_id:
+        summaries = [s for s in summaries if any(t.id == tag_id for t in s.tags)]
+    return summaries
+
+
+@router.get("/{course_id}", response_model=CourseDetailOut)
+async def get_course_detail(
+    course_id: str,
+    include_hidden: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if include_hidden and current_user.role != "ADMIN":
+        include_hidden = False
+
+    res = await db.execute(
+        select(Course)
+        .options(
+            selectinload(Course.tags),
+            selectinload(Course.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.attachments),
+            selectinload(Course.lessons).selectinload(Lesson.attachments),
+        )
+        .where(Course.id == course_id)
+    )
+    course = res.scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    progress_map = await _load_user_progress_map(db, current_user.id)
+    summary = _build_course_summary(course, progress_map, include_hidden=include_hidden)
+
+    modules_out: list[ModuleOut] = []
+    for mod in sorted(course.modules, key=lambda m: m.sort_order):
+        mod_lessons = [
+            l for l in sorted(mod.lessons, key=lambda x: x.sort_order) if include_hidden or not l.is_hidden
+        ]
+        lessons_out: list[LessonOut] = []
+        mod_completed = 0
+        mod_duration = 0
+
+        for l in mod_lessons:
+            prog = progress_map.get(l.id)
+            if prog and prog.is_completed:
+                mod_completed += 1
+            mod_duration += l.duration_seconds
+            lessons_out.append(
+                LessonOut(
+                    id=l.id,
+                    course_id=l.course_id,
+                    module_id=l.module_id,
+                    telegram_message_id=l.telegram_message_id,
+                    lesson_code=l.lesson_code,
+                    title=l.title,
+                    description_caption=l.description_caption,
+                    duration_seconds=l.duration_seconds,
+                    file_size_bytes=l.file_size_bytes,
+                    mime_type=l.mime_type,
+                    file_name=l.file_name,
+                    thumbnail_url=_cover_url(l.thumbnail_path),
+                    sort_order=l.sort_order,
+                    is_hidden=l.is_hidden,
+                    is_cached_offline=l.is_cached_offline,
+                    is_browser_playable=is_browser_playable(l.mime_type, l.file_name),
+                    attachments=[AttachmentOut.model_validate(a) for a in l.attachments],
+                    progress=ProgressOut(
+                        position_seconds=prog.position_seconds if prog else 0,
+                        is_completed=prog.is_completed if prog else False,
+                        last_watched_at=prog.last_watched_at if prog else None,
+                    ),
+                )
+            )
+
+        modules_out.append(
+            ModuleOut(
+                id=mod.id,
+                course_id=mod.course_id,
+                title=mod.title,
+                sort_order=mod.sort_order,
+                total_lessons=len(lessons_out),
+                completed_lessons=mod_completed,
+                total_duration_seconds=mod_duration,
+                lessons=lessons_out,
+            )
+        )
+
+    return CourseDetailOut(**summary.model_dump(), modules=modules_out)
+
+
+@router.patch("/{course_id}", response_model=CourseSummaryOut)
+async def update_course(
+    course_id: str,
+    body: CourseUpdateRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Course)
+        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .where(Course.id == course_id)
+    )
+    course = res.scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    if body.title is not None:
+        course.title = body.title.strip()
+    if body.description is not None:
+        course.description = body.description
+    if body.is_archived is not None:
+        course.is_archived = body.is_archived
+    if body.tag_ids is not None:
+        tags_res = await db.execute(select(Tag).where(Tag.id.in_(body.tag_ids)))
+        course.tags = list(tags_res.scalars().all())
+
+    await db.commit()
+    await db.refresh(course)
+    progress_map = await _load_user_progress_map(db, current_user.id)
+    return _build_course_summary(course, progress_map)
+
+
+ALLOWED_COVER_MIMES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
+
+
+@router.post("/{course_id}/cover", response_model=CourseSummaryOut)
+async def upload_course_cover(
+    course_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await db.execute(
+        select(Course)
+        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .where(Course.id == course_id)
+    )
+    course = res.scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    ext = ALLOWED_COVER_MIMES.get((file.content_type or "").lower())
+    if not ext:
+        raise HTTPException(
+            status_code=400,
+            detail="Formato inválido. Envie uma imagem JPG, PNG ou WebP.",
+        )
+
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
+
+    # Remove old cover file if it was a dedicated course cover
+    if course.cover_path and course.cover_path.startswith(f"course_{course.id}"):
+        (settings.thumbs_path / course.cover_path).unlink(missing_ok=True)
+
+    filename = f"course_{course.id}_{uuid.uuid4().hex[:8]}{ext}"
+    (settings.thumbs_path / filename).write_bytes(data)
+
+    course.cover_path = filename
+    await db.commit()
+    await db.refresh(course)
+    progress_map = await _load_user_progress_map(db, current_user.id)
+    return _build_course_summary(course, progress_map)
+
+
+@router.delete("/{course_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_course(
+    course_id: str,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+    await db.delete(course)
+    await db.commit()
+
+
+@router.post("/{course_id}/modules", response_model=ModuleOut, status_code=status.HTTP_201_CREATED)
+async def create_module(
+    course_id: str,
+    body: ModuleCreateRequest,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    existing_mods = (
+        await db.execute(select(Module).where(Module.course_id == course_id))
+    ).scalars().all()
+    sort_order = body.sort_order if body.sort_order is not None else len(existing_mods)
+
+    mod = Module(course_id=course_id, title=body.title.strip(), sort_order=sort_order)
+    db.add(mod)
+    await db.commit()
+    await db.refresh(mod)
+    return ModuleOut(id=mod.id, course_id=mod.course_id, title=mod.title, sort_order=mod.sort_order)
+
+
+@router.patch("/modules/{module_id}", response_model=ModuleOut)
+async def update_module(
+    module_id: str,
+    body: ModuleUpdateRequest,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    mod = (await db.execute(select(Module).where(Module.id == module_id))).scalar_one_or_none()
+    if not mod:
+        raise HTTPException(status_code=404, detail="Módulo não encontrado")
+
+    if body.title is not None:
+        mod.title = body.title.strip()
+    if body.sort_order is not None:
+        mod.sort_order = body.sort_order
+
+    await db.commit()
+    await db.refresh(mod)
+    return ModuleOut(id=mod.id, course_id=mod.course_id, title=mod.title, sort_order=mod.sort_order)
+
+
+@router.delete("/modules/{module_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_module(
+    module_id: str,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    mod = (await db.execute(select(Module).where(Module.id == module_id))).scalar_one_or_none()
+    if not mod:
+        raise HTTPException(status_code=404, detail="Módulo não encontrado")
+    await db.execute(delete(Module).where(Module.id == module_id))
+    await db.commit()

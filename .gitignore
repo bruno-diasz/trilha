@@ -1,0 +1,41 @@
+# Environment (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+
+# Runtime Data & Telegram Sessions (NEVER commit)
+data/
+storage/
+*.session
+*.session-journal
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Local Agent Skills & Tools
+.agents/
+.taste-skill/
+skills-lock.json
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
