@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 from typing import Any, Optional
 
@@ -10,6 +11,30 @@ from telethon.tl.types import Channel, Chat
 
 from app.config import settings
 from app.models import TelegramConfig
+
+logger = logging.getLogger(__name__)
+
+# Official Telegram IPv4 DC addresses (with alternates for ISPs where a specific IP times out)
+DC_FALLBACK_IPS: dict[int, list[str]] = {
+    1: ["149.154.175.50", "149.154.175.51", "149.154.175.55", "149.154.175.53"],
+    2: ["149.154.167.51", "149.154.167.50"],
+    3: ["149.154.175.100"],
+    4: ["149.154.167.91", "149.154.167.92"],
+    5: ["91.108.56.130", "91.108.56.149"],
+}
+
+
+async def _can_reach(host: str, port: int, timeout: float = 2.5) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
 
 
 class TelegramManager:
@@ -44,6 +69,29 @@ class TelegramManager:
                 return None, None
         return None, None
 
+    async def _ensure_reachable_dc(self, client: TelegramClient) -> None:
+        dc_id = getattr(client.session, "dc_id", None)
+        server_address = getattr(client.session, "server_address", None)
+        port = getattr(client.session, "port", 443) or 443
+
+        if server_address and await _can_reach(server_address, port):
+            return
+
+        candidates = DC_FALLBACK_IPS.get(dc_id or 2, [])
+        for ip in candidates:
+            if ip == server_address:
+                continue
+            if await _can_reach(ip, 443):
+                logger.warning(
+                    "Telegram DC%s IP %s unreachable; switching to %s",
+                    dc_id,
+                    server_address,
+                    ip,
+                )
+                client.session.set_dc(dc_id or 2, ip, 443)
+                client.session.save()
+                return
+
     async def get_client(self, db: AsyncSession) -> TelegramClient:
         async with self._lock:
             api_id, api_hash = await self.load_credentials(db)
@@ -62,9 +110,17 @@ class TelegramManager:
                         pass
                 self._api_id = api_id
                 self._api_hash = api_hash
-                self._client = TelegramClient(self.session_file, api_id, api_hash)
+                self._client = TelegramClient(
+                    self.session_file,
+                    api_id,
+                    api_hash,
+                    use_ipv6=False,
+                    connection_retries=3,
+                    timeout=10,
+                )
 
             if not self._client.is_connected():
+                await self._ensure_reachable_dc(self._client)
                 await self._client.connect()
 
             return self._client
@@ -112,7 +168,17 @@ class TelegramManager:
 
     async def send_code(self, db: AsyncSession, phone: str) -> None:
         client = await self.get_client(db)
-        sent = await client.send_code_request(phone)
+        try:
+            sent = await client.send_code_request(phone)
+        except (TimeoutError, OSError):
+            # A DC migration (e.g. PHONE_MIGRATE_1) may have switched to an unreachable IP
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            await self._ensure_reachable_dc(client)
+            await client.connect()
+            sent = await client.send_code_request(phone)
         self._phone_code_hashes[phone] = sent.phone_code_hash
 
     async def verify_code(

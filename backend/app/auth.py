@@ -75,6 +75,23 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuário não encontrado",
         )
+    if user.is_blocked:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Conta bloqueada pelo administrador.",
+        )
+
+    now = datetime.now(timezone.utc)
+    last_seen = user.last_seen_at
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    if last_seen is None or (now - last_seen) > timedelta(minutes=5):
+        try:
+            user.last_seen_at = now
+            await db.commit()
+        except Exception:
+            await db.rollback()
+
     return user
 
 

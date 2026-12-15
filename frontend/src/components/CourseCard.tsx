@@ -1,40 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { Check, Clock, Play } from "lucide-react";
+import { Bookmark, Check, Clock, Play } from "lucide-react";
 import { CourseSummary, mediaUrl } from "@/lib/api";
 import { formatHumanDuration } from "@/lib/format";
-
-export type PriorityValue = "high" | "medium" | "low" | null;
-
-const PRIORITY_META: Record<
-  Exclude<PriorityValue, null>,
-  { label: string; badgeClass: string }
-> = {
-  high: {
-    label: "Foco atual",
-    badgeClass: "bg-[var(--p-accent)] text-[var(--p-accent-ink)]",
-  },
-  medium: {
-    label: "Próximo",
-    badgeClass: "border border-[var(--p-accent)]/40 bg-black/80 text-[var(--p-accent)]",
-  },
-  low: {
-    label: "Na fila",
-    badgeClass: "border border-white/20 bg-black/75 text-white/85",
-  },
-};
 
 interface CourseCardProps {
   course: CourseSummary;
   dailyMinutesGoal?: number;
-  onPriorityChange?: (courseId: string, priority: PriorityValue) => void;
+  onToggleQueue?: (courseId: string, queued: boolean) => void;
 }
 
 export function CourseCard({
   course,
   dailyMinutesGoal = 45,
-  onPriorityChange,
+  onToggleQueue,
 }: CourseCardProps) {
   const cover = mediaUrl(course.cover_url);
   const gridHref = `/courses/${course.id}`;
@@ -42,7 +22,7 @@ export function CourseCard({
     ? `/courses/${course.id}?lesson=${course.last_lesson_id}&play=1`
     : `/courses/${course.id}?play=1`;
 
-  const priorityInfo = course.priority ? PRIORITY_META[course.priority] : null;
+  const isQueued = Boolean(course.priority);
   const estDays =
     course.remaining_duration_seconds > 0 && dailyMinutesGoal > 0
       ? Math.max(1, Math.ceil(course.remaining_duration_seconds / (dailyMinutesGoal * 60)))
@@ -84,12 +64,21 @@ export function CourseCard({
           </Link>
         </div>
 
-        {priorityInfo && course.status !== "completed" && (
-          <span
-            className={`font-mono-num pointer-events-none absolute left-3 top-3 rounded-[6px] px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm ${priorityInfo.badgeClass}`}
+        {onToggleQueue && course.status !== "completed" && (
+          <button
+            type="button"
+            onClick={() => onToggleQueue(course.id, !isQueued)}
+            aria-label={isQueued ? `Remover ${course.title} dos salvos` : `Salvar ${course.title}`}
+            aria-pressed={isQueued}
+            title={isQueued ? "Remover dos salvos" : "Salvar curso"}
+            className={`absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-[8px] backdrop-blur-sm transition cursor-pointer ${
+              isQueued
+                ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)] shadow-sm"
+                : "border border-white/15 bg-black/65 text-white/80 opacity-90 hover:border-white/30 hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+            }`}
           >
-            {priorityInfo.label}
-          </span>
+            <Bookmark className={`h-3.5 w-3.5 ${isQueued ? "fill-current" : ""}`} />
+          </button>
         )}
 
         {course.status === "completed" && (
@@ -142,23 +131,6 @@ export function CourseCard({
                 ? `${formatHumanDuration(course.remaining_duration_seconds)}${estDays > 0 ? ` · ~${estDays}d` : ""}`
                 : formatHumanDuration(course.total_duration_seconds)}
             </span>
-
-            {onPriorityChange && course.status !== "completed" && (
-              <select
-                aria-label={`Prioridade de ${course.title}`}
-                value={course.priority || ""}
-                onChange={(e) => {
-                  const val = e.target.value as "" | "high" | "medium" | "low";
-                  onPriorityChange(course.id, val === "" ? null : val);
-                }}
-                className="rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2 py-0.5 text-[11px] text-white/80 outline-none focus:border-[var(--p-accent)] cursor-pointer"
-              >
-                <option value="">Sem fila</option>
-                <option value="high">Foco atual</option>
-                <option value="medium">Próximo</option>
-                <option value="low">Na fila</option>
-              </select>
-            )}
           </div>
         </div>
       </div>

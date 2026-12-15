@@ -1,7 +1,7 @@
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
 
-const TOKEN_KEY = "tg_cursos_token";
+const TOKEN_KEY = "trilha_token";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -84,9 +84,15 @@ export async function apiFetch<T>(
 export interface User {
   id: string;
   name: string;
-  email: string;
+  username: string;
   role: "ADMIN" | "MEMBER";
+  is_blocked?: boolean;
+  failed_login_attempts?: number;
   created_at: string;
+  last_seen_at?: string | null;
+  completed_lessons?: number;
+  total_lessons?: number;
+  progress_percent?: number;
 }
 
 export interface Tag {

@@ -1,11 +1,22 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.auth import create_access_token, get_current_user, hash_password, require_admin, verify_password
 from app.database import get_db
-from app.models import User
-from app.schemas import LoginRequest, RegisterRequest, SetupStatusResponse, TokenResponse, UserOut
+from app.models import Course, Lesson, LessonProgress, User
+from app.schemas import (
+    LoginRequest,
+    RegisterRequest,
+    SetupStatusResponse,
+    TokenResponse,
+    UserCourseProgressOut,
+    UserOut,
+    UserUpdateRequest,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -28,11 +39,15 @@ async def initial_setup(body: RegisterRequest, db: AsyncSession = Depends(get_db
 
     user = User(
         name=body.name.strip(),
-        email=body.email.lower().strip(),
+        username=body.username.lower().strip(),
         password_hash=hash_password(body.password),
         role="ADMIN",
     )
     db.add(user)
+    await db.commit()
+    await db.refresh(user)
+
+    user.last_seen_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(user)
 
@@ -42,13 +57,57 @@ async def initial_setup(body: RegisterRequest, db: AsyncSession = Depends(get_db
 
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(User).where(User.email == body.email.lower().strip()))
+    result = await db.execute(select(User).where(User.username == body.username.lower().strip()))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(body.password, user.password_hash):
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="E-mail ou senha incorretos",
+            detail="Usuário ou senha incorretos",
         )
+
+    if user.is_blocked:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Conta bloqueada. Peça ao administrador para liberar o acesso.",
+        )
+
+    if not verify_password(body.password, user.password_hash):
+        user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+        should_block = False
+        if user.failed_login_attempts >= 3:
+            if user.role == "ADMIN":
+                admin_count = (
+                    await db.execute(
+                        select(func.count(User.id)).where(
+                            User.role == "ADMIN", User.is_blocked == False  # noqa: E712
+                        )
+                    )
+                ).scalar_one()
+                should_block = admin_count > 1
+            else:
+                should_block = True
+
+        if should_block:
+            user.is_blocked = True
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Conta bloqueada após 3 tentativas incorretas. Peça ao administrador para liberar.",
+            )
+
+        await db.commit()
+        remaining = max(0, 3 - user.failed_login_attempts)
+        msg = (
+            f"Usuário ou senha incorretos ({remaining} tentativa(s) restante(s))"
+            if remaining > 0
+            else "Usuário ou senha incorretos"
+        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=msg)
+
+    user.failed_login_attempts = 0
+    user.last_seen_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(user)
 
     token = create_access_token(user.id, user.role)
     return TokenResponse(access_token=token, user=UserOut.model_validate(user))
@@ -65,7 +124,118 @@ async def list_users(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(select(User).order_by(User.created_at.asc()))
-    return [UserOut.model_validate(u) for u in result.scalars().all()]
+    users = result.scalars().all()
+
+    total_lessons = (
+        await db.execute(
+            select(func.count(Lesson.id))
+            .join(Course, Lesson.course_id == Course.id)
+            .where(Course.is_archived == False, Lesson.is_hidden == False)  # noqa: E712
+        )
+    ).scalar_one()
+
+    completed_rows = (
+        await db.execute(
+            select(LessonProgress.user_id, func.count(LessonProgress.id))
+            .join(Lesson, LessonProgress.lesson_id == Lesson.id)
+            .join(Course, Lesson.course_id == Course.id)
+            .where(
+                LessonProgress.is_completed == True,  # noqa: E712
+                Course.is_archived == False,  # noqa: E712
+                Lesson.is_hidden == False,  # noqa: E712
+            )
+            .group_by(LessonProgress.user_id)
+        )
+    ).all()
+    completed_map = {row[0]: int(row[1]) for row in completed_rows}
+
+    out: list[UserOut] = []
+    for u in users:
+        completed = completed_map.get(u.id, 0)
+        pct = round((completed / total_lessons) * 100, 1) if total_lessons > 0 else 0.0
+        out.append(
+            UserOut(
+                id=u.id,
+                name=u.name,
+                username=u.username,
+                role=u.role,
+                is_blocked=bool(u.is_blocked),
+                failed_login_attempts=int(u.failed_login_attempts or 0),
+                created_at=u.created_at,
+                last_seen_at=u.last_seen_at,
+                completed_lessons=completed,
+                total_lessons=total_lessons,
+                progress_percent=pct,
+            )
+        )
+    return out
+
+
+@router.get("/users/{user_id}/progress", response_model=list[UserCourseProgressOut])
+async def get_user_courses_progress(
+    user_id: str,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    target_user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
+
+    courses = (
+        await db.execute(
+            select(Course)
+            .options(selectinload(Course.lessons))
+            .where(Course.is_archived == False)  # noqa: E712
+            .order_by(Course.created_at.desc())
+        )
+    ).scalars().all()
+
+    prog_rows = (
+        await db.execute(select(LessonProgress).where(LessonProgress.user_id == user_id))
+    ).scalars().all()
+    prog_map = {p.lesson_id: p for p in prog_rows}
+
+    items: list[UserCourseProgressOut] = []
+    for c in courses:
+        visible = [l for l in c.lessons if not l.is_hidden]
+        total = len(visible)
+        completed = 0
+        any_started = False
+        last_watched: datetime | None = None
+
+        for l in visible:
+            p = prog_map.get(l.id)
+            if p:
+                if p.is_completed:
+                    completed += 1
+                if p.position_seconds > 0 or p.is_completed:
+                    any_started = True
+                if p.updated_at and (last_watched is None or p.updated_at > last_watched):
+                    last_watched = p.updated_at
+
+        pct = round((completed / total) * 100, 1) if total > 0 else 0.0
+        if total > 0 and completed == total:
+            c_status = "completed"
+        elif any_started or completed > 0:
+            c_status = "in_progress"
+        else:
+            continue
+
+        items.append(
+            UserCourseProgressOut(
+                course_id=c.id,
+                title=c.title,
+                status=c_status,
+                completed_lessons=completed,
+                total_lessons=total,
+                progress_percent=pct,
+                last_watched_at=last_watched,
+            )
+        )
+
+    status_order = {"in_progress": 0, "completed": 1}
+    items.sort(key=lambda x: (status_order.get(x.status, 9), -x.progress_percent, x.title.lower()))
+    return items
 
 
 @router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -74,18 +244,72 @@ async def create_user(
     _: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    email = body.email.lower().strip()
-    existing = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    username = body.username.lower().strip()
+    existing = (await db.execute(select(User).where(User.username == username))).scalar_one_or_none()
     if existing:
-        raise HTTPException(status_code=400, detail="Já existe um usuário com esse e-mail")
+        raise HTTPException(status_code=400, detail="Já existe um usuário com esse nome de usuário")
 
     user = User(
         name=body.name.strip(),
-        email=email,
+        username=username,
         password_hash=hash_password(body.password),
         role=body.role,
     )
     db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return UserOut.model_validate(user)
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+async def update_user(
+    user_id: str,
+    body: UserUpdateRequest,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="Usuário não encontrado")
+
+    if body.username is not None:
+        new_username = body.username.lower().strip()
+        if new_username != user.username:
+            existing = (
+                await db.execute(select(User).where(User.username == new_username))
+            ).scalar_one_or_none()
+            if existing:
+                raise HTTPException(
+                    status_code=400, detail="Já existe um usuário com esse nome de usuário"
+                )
+            user.username = new_username
+
+    if body.name is not None:
+        user.name = body.name.strip()
+
+    if body.role is not None and body.role != user.role:
+        if user.id == admin.id and body.role != "ADMIN":
+            admin_count = (
+                await db.execute(select(func.count(User.id)).where(User.role == "ADMIN"))
+            ).scalar_one()
+            if admin_count <= 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Não é possível remover o papel de admin da única conta administradora",
+                )
+        user.role = body.role
+
+    if body.password is not None:
+        user.password_hash = hash_password(body.password)
+        user.failed_login_attempts = 0
+
+    if body.is_blocked is not None:
+        if body.is_blocked and user.id == admin.id:
+            raise HTTPException(status_code=400, detail="Você não pode bloquear a própria conta")
+        user.is_blocked = body.is_blocked
+        if not body.is_blocked:
+            user.failed_login_attempts = 0
+
     await db.commit()
     await db.refresh(user)
     return UserOut.model_validate(user)

@@ -1,11 +1,11 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: telegram-cursos-db
+    container_name: trilha-db
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env}
-      - POSTGRES_DB=${POSTGRES_DB:-telegram_cursos}
+      - POSTGRES_DB=${POSTGRES_DB:-trilha}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -19,11 +19,11 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: telegram-cursos-backend
+    container_name: trilha-backend
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-telegram_cursos}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-trilha}
       - STORAGE_DIR=/app/data/storage
       - TELEGRAM_SESSION_DIR=/app/data/sessions
       - SECRET_KEY=${SECRET_KEY:?Defina SECRET_KEY no .env}
@@ -44,7 +44,7 @@ services:
       dockerfile: Dockerfile
       args:
         - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:?Defina NEXT_PUBLIC_API_URL no .env}
-    container_name: telegram-cursos-frontend
+    container_name: trilha-frontend
     ports:
       - "3000:3000"
     environment:

@@ -43,9 +43,23 @@ export default function CoursePlayerPage() {
 
   const shouldOpenPlayer = Boolean(searchParams.get("lesson") || searchParams.get("play"));
   const [isPlayerMode, setIsPlayerMode] = useState<boolean>(shouldOpenPlayer);
-  const [theaterMode, setTheaterMode] = useState<boolean>(false);
+  const [theaterMode, setTheaterMode] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem("trilha_theater_mode") === "1";
+  });
+
+  function toggleTheaterMode() {
+    setTheaterMode((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        localStorage.setItem("trilha_theater_mode", next ? "1" : "0");
+      }
+      return next;
+    });
+  }
   const [lessonFilter, setLessonFilter] = useState<string>("");
-  const [moduleDownloadMsg, setModuleDownloadMsg] = useState<Record<string, string>>({});
+  const [notesVersion, setNotesVersion] = useState(0);
+  const [downloadsEnabled, setDownloadsEnabled] = useState(true);
   const [overviewTab, setOverviewTab] = useState<"lessons" | "materials">("lessons");
   const [playerTab, setPlayerTab] = useState<"description" | "materials" | "notes">("description");
   const [autoStartVideo, setAutoStartVideo] = useState<boolean>(Boolean(searchParams.get("play")));
@@ -88,6 +102,13 @@ export default function CoursePlayerPage() {
     () => (course ? course.modules.flatMap((m) => m.lessons) : []),
     [course]
   );
+
+  useEffect(() => {
+    if (!user) return;
+    apiFetch<{ downloads_enabled: boolean }>("/api/settings")
+      .then((res) => setDownloadsEnabled(res.downloads_enabled))
+      .catch(() => {});
+  }, [user]);
 
   const filteredModules = useMemo(() => {
     if (!course) return [];
@@ -206,6 +227,21 @@ export default function CoursePlayerPage() {
     []
   );
 
+  const handleThumbnailCaptured = useCallback((lessonId: string, thumbnailUrl: string) => {
+    setCourse((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        modules: prev.modules.map((m) => ({
+          ...m,
+          lessons: m.lessons.map((l) =>
+            l.id === lessonId ? { ...l, thumbnail_url: thumbnailUrl } : l
+          ),
+        })),
+      };
+    });
+  }, []);
+
   async function handleSync() {
     if (!course) return;
     setSyncing(true);
@@ -232,25 +268,8 @@ export default function CoursePlayerPage() {
     setActiveLessonId(lessonId);
     setAutoStartVideo(autoPlay);
     setIsPlayerMode(true);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
-
-  async function handleDownloadModule(moduleId: string) {
-    setModuleDownloadMsg((prev) => ({ ...prev, [moduleId]: "Enfileirando..." }));
-    try {
-      const res = await apiFetch<{ queued: number; already_cached: number }>(
-        `/api/lessons/modules/${moduleId}/offline`,
-        { method: "POST" }
-      );
-      setModuleDownloadMsg((prev) => ({
-        ...prev,
-        [moduleId]:
-          res.queued > 0
-            ? `Baixando ${res.queued} aula(s) em segundo plano`
-            : "Módulo já está offline",
-      }));
-    } catch {
-      setModuleDownloadMsg((prev) => ({ ...prev, [moduleId]: "Erro ao iniciar download" }));
+    if (typeof document === "undefined" || !document.fullscreenElement) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
@@ -497,9 +516,7 @@ export default function CoursePlayerPage() {
             </div>
           ) : (
             <div className="space-y-10">
-              {filteredModules.map((mod) => {
-                const allOffline = mod.lessons.length > 0 && mod.lessons.every((l) => l.is_cached_offline);
-                return (
+              {filteredModules.map((mod) => (
                 <section key={mod.id} className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--p-border)] pb-2.5">
                     <div className="flex items-baseline gap-3">
@@ -508,34 +525,14 @@ export default function CoursePlayerPage() {
                         {mod.completed_lessons}/{mod.total_lessons} aulas
                       </span>
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      {moduleDownloadMsg[mod.id] && (
-                        <span className="text-[11px] text-[var(--p-accent)]">
-                          {moduleDownloadMsg[mod.id]}
-                        </span>
-                      )}
-                      {allOffline ? (
-                        <span className="font-mono-num inline-flex items-center gap-1 text-[11px] text-[var(--p-accent)]">
-                          <HardDrive className="h-3 w-3" />
-                          Módulo offline
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadModule(mod.id)}
-                          className="btn-secondary !min-h-[30px] !px-2.5 text-[11px]"
-                        >
-                          <HardDrive className="h-3 w-3" />
-                          Baixar módulo
-                        </button>
-                      )}
-                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {mod.lessons.map((lesson) => {
-                      const thumb = mediaUrl(lesson.thumbnail_url);
+                      const lessonThumb = mediaUrl(lesson.thumbnail_url);
+                      const fallbackCover = mediaUrl(course.cover_url);
+                      const thumb = lessonThumb || fallbackCover;
+                      const isFallbackCover = !lessonThumb && Boolean(fallbackCover);
                       const isActive = lesson.id === activeLessonId;
                       const pct = lesson.progress.is_completed
                         ? 100
@@ -554,14 +551,21 @@ export default function CoursePlayerPage() {
                         >
                           <div className="relative aspect-video w-full overflow-hidden bg-[#141414]">
                             {thumb ? (
-                              <img
-                                src={thumb}
-                                alt={lesson.title}
-                                className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                              />
+                              <>
+                                <img
+                                  src={thumb}
+                                  alt={lesson.title}
+                                  className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                                    isFallbackCover ? "opacity-55" : ""
+                                  }`}
+                                />
+                                {isFallbackCover && (
+                                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/20" />
+                                )}
+                              </>
                             ) : (
-                              <div className="flex h-full w-full items-center justify-center">
-                                <span className="font-mono-num text-lg font-medium text-white/20">
+                              <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(rgba(218,250,156,0.06)_1px,transparent_1px)] [background-size:14px_14px]">
+                                <span className="font-mono-num text-lg font-medium text-white/25">
                                   {lesson.lesson_code || "AULA"}
                                 </span>
                               </div>
@@ -614,8 +618,7 @@ export default function CoursePlayerPage() {
                     })}
                   </div>
                 </section>
-                );
-              })}
+              ))}
             </div>
           )}
         </div>
@@ -628,7 +631,7 @@ export default function CoursePlayerPage() {
               autoStart={autoStartVideo}
               initialTimeSeconds={initialTimeSeconds}
               theaterMode={theaterMode}
-              onToggleTheater={() => setTheaterMode((v) => !v)}
+              onToggleTheater={toggleTheaterMode}
               hasPrev={hasPrev}
               hasNext={hasNext}
               onProgressUpdated={handleProgressUpdated}
@@ -642,7 +645,9 @@ export default function CoursePlayerPage() {
                 getTimeRef.current = getTime;
                 seekToRef.current = seekTo;
               }}
-              onOfflineStatusChange={() => loadCourse()}
+              onThumbnailCaptured={handleThumbnailCaptured}
+              onNoteCreated={() => setNotesVersion((v) => v + 1)}
+              downloadsEnabled={downloadsEnabled}
             />
           )}
 
@@ -656,7 +661,7 @@ export default function CoursePlayerPage() {
                       autoStart={autoStartVideo}
                       initialTimeSeconds={initialTimeSeconds}
                       theaterMode={theaterMode}
-                      onToggleTheater={() => setTheaterMode((v) => !v)}
+                      onToggleTheater={toggleTheaterMode}
                       hasPrev={hasPrev}
                       hasNext={hasNext}
                       onProgressUpdated={handleProgressUpdated}
@@ -670,7 +675,9 @@ export default function CoursePlayerPage() {
                         getTimeRef.current = getTime;
                         seekToRef.current = seekTo;
                       }}
-                      onOfflineStatusChange={() => loadCourse()}
+                      onThumbnailCaptured={handleThumbnailCaptured}
+                      onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                      downloadsEnabled={downloadsEnabled}
                     />
                   )}
 
@@ -746,6 +753,7 @@ export default function CoursePlayerPage() {
                         lessonId={activeLesson.id}
                         getCurrentTime={() => getTimeRef.current()}
                         onSeek={(sec) => seekToRef.current(sec)}
+                        refreshKey={notesVersion}
                       />
                     )}
                   </div>

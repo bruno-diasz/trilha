@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Clock, Download, Search, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Clock, Download, FileText, Search, Trash2, X } from "lucide-react";
 import { apiFetch, CourseSummary } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
+import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText";
 import { formatDuration } from "@/lib/format";
 
 interface GlobalNoteItem {
@@ -52,6 +53,16 @@ export default function NotesPage() {
     }, 200);
     return () => clearTimeout(timer);
   }, [user, courseFilter, query, loadNotes]);
+
+  async function handleToggleTask(note: GlobalNoteItem, lineIndex: number) {
+    const nextContent = toggleMarkdownTaskLine(note.content, lineIndex);
+    if (nextContent === note.content) return;
+    setNotes((prev) => prev.map((n) => (n.id === note.id ? { ...n, content: nextContent } : n)));
+    await apiFetch(`/api/lessons/notes/${note.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ content: nextContent }),
+    }).catch(() => {});
+  }
 
   async function handleDelete(noteId: string) {
     await apiFetch(`/api/lessons/notes/${noteId}`, { method: "DELETE" });
@@ -164,6 +175,9 @@ export default function NotesPage() {
         </div>
       ) : notes.length === 0 ? (
         <div className="surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
+          <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
+            <FileText className="h-4 w-4" />
+          </span>
           <h2 className="text-base font-medium text-white">Nenhuma anotação encontrada</h2>
           <p className="mt-1.5 max-w-md text-sm text-[var(--p-muted)]">
             Enquanto assiste às aulas, use a aba <strong>Minhas anotações</strong> para salvar pontos
@@ -218,9 +232,11 @@ export default function NotesPage() {
                   </div>
                 </div>
 
-                <p className="mt-3.5 whitespace-pre-wrap text-sm leading-relaxed text-white/90">
-                  {note.content}
-                </p>
+                <MarkdownText
+                  content={note.content}
+                  onToggleTask={(lineIdx) => handleToggleTask(note, lineIdx)}
+                  className="mt-3.5"
+                />
               </article>
             );
           })}

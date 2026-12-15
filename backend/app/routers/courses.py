@@ -1,7 +1,11 @@
+import ipaddress
+import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import urlparse
 
+import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +18,7 @@ from app.models import Course, Lesson, LessonProgress, Module, Tag, User, UserCo
 from app.schemas import (
     AttachmentOut,
     ContinueWatchingItem,
+    CourseCoverUrlRequest,
     CourseDetailOut,
     CoursePriorityRequest,
     CourseSummaryOut,
@@ -517,6 +522,75 @@ async def upload_course_cover(
         raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
 
     # Remove old cover file if it was a dedicated course cover
+    if course.cover_path and course.cover_path.startswith(f"course_{course.id}"):
+        (settings.thumbs_path / course.cover_path).unlink(missing_ok=True)
+
+    filename = f"course_{course.id}_{uuid.uuid4().hex[:8]}{ext}"
+    (settings.thumbs_path / filename).write_bytes(data)
+
+    course.cover_path = filename
+    await db.commit()
+    await db.refresh(course)
+    progress_map = await _load_user_progress_map(db, current_user.id)
+    return _build_course_summary(course, progress_map)
+
+
+@router.post("/{course_id}/cover-url", response_model=CourseSummaryOut)
+async def upload_course_cover_from_url(
+    course_id: str,
+    body: CourseCoverUrlRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (
+        await db.execute(
+            select(Course)
+            .options(selectinload(Course.lessons), selectinload(Course.tags))
+            .where(Course.id == course_id)
+        )
+    ).scalar_one_or_none()
+    if not course:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    parsed = urlparse(body.url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Informe uma URL válida (http:// ou https://).")
+
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise HTTPException(status_code=400, detail="URL não permitida.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Não foi possível resolver o endereço da imagem.")
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=10.0) as client:
+            resp = await client.get(
+                body.url.strip(),
+                headers={"User-Agent": "Mozilla/5.0 (compatible; Trilha/1.0)"},
+            )
+    except Exception:
+        raise HTTPException(status_code=400, detail="Não foi possível baixar a imagem desta URL.")
+
+    if resp.status_code != 200:
+        raise HTTPException(status_code=400, detail=f"A URL respondeu com status {resp.status_code}.")
+
+    content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    ext = ALLOWED_COVER_MIMES.get(content_type)
+    if not ext:
+        raise HTTPException(
+            status_code=400,
+            detail="A URL não retornou uma imagem JPG, PNG ou WebP válida.",
+        )
+
+    data = resp.content
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
+
     if course.cover_path and course.cover_path.startswith(f"course_{course.id}"):
         (settings.thumbs_path / course.cover_path).unlink(missing_ok=True)
 

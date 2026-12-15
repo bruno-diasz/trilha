@@ -1,13 +1,74 @@
+import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
 
 from app.config import settings
+from app.database import AsyncSessionLocal
 from app.models import Course, Lesson, LessonAttachment, Module
+
+_bg_thumb_tasks: set[asyncio.Task] = set()
+
+
+async def _download_lesson_thumbs_bg(
+    course_id: str,
+    items: list[tuple[str, int, object]],
+) -> None:
+    """Download lesson thumbnails in the background and persist paths to DB."""
+    sem = asyncio.Semaphore(8)
+    downloaded_map: dict[str, str] = {}
+
+    async with AsyncSessionLocal() as db:
+        try:
+            client = await telegram_manager.get_client(db)
+        except Exception:
+            return
+
+    async def _one(lesson_id: str, msg_id: int, tg_msg: object) -> None:
+        doc = getattr(tg_msg, "document", None)
+        doc_thumbs = getattr(doc, "thumbs", None) or []
+        if not doc_thumbs:
+            return
+        chosen_thumb = next(
+            (t for t in reversed(doc_thumbs) if type(t).__name__ in {"PhotoSize", "PhotoCachedSize"}),
+            -1,
+        )
+        thumb_dest = settings.thumbs_path / f"lesson_{course_id}_{msg_id}.jpg"
+        async with sem:
+            try:
+                dl = await client.download_media(tg_msg, thumb=chosen_thumb, file=str(thumb_dest))
+                if dl:
+                    downloaded_map[lesson_id] = Path(dl).name
+            except Exception:
+                pass
+
+    await asyncio.gather(*(_one(lid, mid, msg) for lid, mid, msg in items))
+    if not downloaded_map:
+        return
+
+    async with AsyncSessionLocal() as db:
+        lessons = (
+            await db.execute(select(Lesson).where(Lesson.id.in_(list(downloaded_map.keys()))))
+        ).scalars().all()
+        first_thumb: Optional[str] = None
+        for lesson in lessons:
+            tname = downloaded_map.get(lesson.id)
+            if tname:
+                lesson.thumbnail_path = tname
+                if first_thumb is None:
+                    first_thumb = tname
+
+        if first_thumb:
+            course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
+            if course and not course.cover_path:
+                course.cover_path = first_thumb
+
+        await db.commit()
 from app.services.course_parser import (
     RawTelegramMessage,
     clean_text,
@@ -127,6 +188,8 @@ async def import_or_sync_course(
     lessons_added = 0
     attachments_added = 0
 
+    pending_thumbs: list[tuple[str, int, object]] = []
+
     for p_mod in parsed_modules:
         new_lessons = [l for l in p_mod.lessons if l.telegram_message_id not in existing_msg_ids]
         if not new_lessons:
@@ -137,32 +200,27 @@ async def import_or_sync_course(
             target_module = existing_modules[-1]
         else:
             target_module = Module(
+                id=str(uuid.uuid4()),
                 course_id=course.id,
                 title=p_mod.title,
                 sort_order=next_module_order,
                 source_message_id=p_mod.source_message_id,
             )
             db.add(target_module)
-            await db.flush()
             existing_modules.append(target_module)
             next_module_order += 1
             modules_created += 1
 
         for p_lesson in new_lessons:
-            thumb_name: Optional[str] = None
+            lesson_id = str(uuid.uuid4())
             tg_msg = tg_msg_map.get(p_lesson.telegram_message_id)
             if tg_msg is not None:
-                try:
-                    thumb_dest = settings.thumbs_path / f"lesson_{course.id}_{p_lesson.telegram_message_id}.jpg"
-                    dl = await client.download_media(tg_msg, thumb=-1, file=str(thumb_dest))
-                    if dl:
-                        thumb_name = Path(dl).name
-                        if not course.cover_path:
-                            course.cover_path = thumb_name
-                except Exception:
-                    pass
+                doc = getattr(tg_msg, "document", None)
+                if getattr(doc, "thumbs", None):
+                    pending_thumbs.append((lesson_id, p_lesson.telegram_message_id, tg_msg))
 
             lesson = Lesson(
+                id=lesson_id,
                 course_id=course.id,
                 module_id=target_module.id,
                 telegram_message_id=p_lesson.telegram_message_id,
@@ -173,18 +231,17 @@ async def import_or_sync_course(
                 file_size_bytes=p_lesson.file_size_bytes,
                 mime_type=p_lesson.mime_type,
                 file_name=p_lesson.file_name,
-                thumbnail_path=thumb_name,
+                thumbnail_path=None,
                 sort_order=next_lesson_order,
             )
             db.add(lesson)
-            await db.flush()
             existing_msg_ids.add(p_lesson.telegram_message_id)
             next_lesson_order += 1
             lessons_added += 1
 
             for p_att in p_lesson.attachments:
                 att = LessonAttachment(
-                    lesson_id=lesson.id,
+                    lesson_id=lesson_id,
                     telegram_message_id=p_att.telegram_message_id,
                     title=p_att.title,
                     file_name=p_att.file_name,
@@ -198,6 +255,11 @@ async def import_or_sync_course(
     course.last_synced_message_id = max_seen_id
     course.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
+
+    if pending_thumbs:
+        task = asyncio.create_task(_download_lesson_thumbs_bg(course.id, pending_thumbs))
+        _bg_thumb_tasks.add(task)
+        task.add_done_callback(_bg_thumb_tasks.discard)
 
     return {
         "course_id": course.id,

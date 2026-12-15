@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 
 # --- Auth & Users ---
@@ -13,24 +13,48 @@ class SetupStatusResponse(BaseModel):
 
 class RegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-    email: EmailStr
+    username: str = Field(min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
     password: str = Field(min_length=6, max_length=128)
     role: str = Field(default="MEMBER", pattern="^(ADMIN|MEMBER)$")
 
 
+class UserUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    username: Optional[str] = Field(default=None, min_length=2, max_length=64, pattern=r"^[a-zA-Z0-9._-]+$")
+    role: Optional[str] = Field(default=None, pattern="^(ADMIN|MEMBER)$")
+    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    is_blocked: Optional[bool] = None
+
+
 class LoginRequest(BaseModel):
-    email: EmailStr
+    username: str = Field(min_length=1, max_length=255)
     password: str
 
 
 class UserOut(BaseModel):
     id: str
     name: str
-    email: str
+    username: str
     role: str
+    is_blocked: bool = False
+    failed_login_attempts: int = 0
     created_at: datetime
+    last_seen_at: Optional[datetime] = None
+    completed_lessons: int = 0
+    total_lessons: int = 0
+    progress_percent: float = 0.0
 
     model_config = {"from_attributes": True}
+
+
+class UserCourseProgressOut(BaseModel):
+    course_id: str
+    title: str
+    status: str  # completed | in_progress | not_started
+    completed_lessons: int
+    total_lessons: int
+    progress_percent: float
+    last_watched_at: Optional[datetime] = None
 
 
 class TokenResponse(BaseModel):
@@ -190,6 +214,10 @@ class CoursePriorityRequest(BaseModel):
     priority: Optional[str] = Field(default=None, pattern="^(high|medium|low)$")
 
 
+class CourseCoverUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+
+
 class ModuleCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     sort_order: Optional[int] = None
@@ -259,3 +287,13 @@ class StorageStatsOut(BaseModel):
     offline_bytes: int
     offline_lessons_count: int
     thumbs_bytes: int
+
+
+class AppSettingsOut(BaseModel):
+    downloads_enabled: bool
+
+    model_config = {"from_attributes": True}
+
+
+class AppSettingsUpdateRequest(BaseModel):
+    downloads_enabled: Optional[bool] = None

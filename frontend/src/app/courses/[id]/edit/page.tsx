@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Eye, EyeOff, Image as ImageIcon, Plus, Save, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Image as ImageIcon, Link2, Plus, Save, Trash2, Upload } from "lucide-react";
 import { API_BASE, apiFetch, CourseDetail, getToken, mediaUrl, Tag } from "@/lib/api";
+import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useAuth } from "@/components/AuthProvider";
 
 export default function EditCoursePage() {
@@ -20,6 +21,7 @@ export default function EditCoursePage() {
   const [newModuleTitle, setNewModuleTitle] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [uploadingCover, setUploadingCover] = useState(false);
+  const [coverUrlInput, setCoverUrlInput] = useState("");
 
   const loadData = useCallback(async () => {
     const [c, tags] = await Promise.all([
@@ -82,6 +84,25 @@ export default function EditCoursePage() {
       body: JSON.stringify(patch),
     });
     await loadData();
+  }
+
+  async function handleCoverUrlApply() {
+    if (!course || !coverUrlInput.trim()) return;
+    setUploadingCover(true);
+    setStatusMsg(null);
+    try {
+      await apiFetch(`/api/courses/${course.id}/cover-url`, {
+        method: "POST",
+        body: JSON.stringify({ url: coverUrlInput.trim() }),
+      });
+      setCoverUrlInput("");
+      await loadData();
+      setStatusMsg("Capa do curso atualizada.");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Erro ao baixar imagem da URL.");
+    } finally {
+      setUploadingCover(false);
+    }
   }
 
   async function handleDeleteCourse() {
@@ -168,22 +189,46 @@ export default function EditCoursePage() {
             )}
           </div>
 
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-white">Capa do curso</p>
-            <p className="text-xs text-[var(--p-muted)]">
-              Recomendado 16:9 (JPG, PNG ou WebP até 10 MB).
-            </p>
-            <label className="btn-secondary !min-h-[36px] inline-flex cursor-pointer text-xs">
-              <Upload className="h-3.5 w-3.5" />
-              {uploadingCover ? "Enviando..." : "Alterar capa"}
-              <input
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={handleCoverUpload}
+          <div className="min-w-0 flex-1 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-medium text-white">Capa do curso</p>
+                <p className="text-xs text-[var(--p-muted)]">
+                  Busque uma imagem abaixo ou envie um arquivo do computador (JPG, PNG ou WebP).
+                </p>
+              </div>
+              <label className="btn-secondary !min-h-[34px] inline-flex shrink-0 cursor-pointer text-xs">
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingCover ? "Enviando..." : "Enviar arquivo"}
+                <input
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleCoverUpload}
+                  disabled={uploadingCover}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            <CoverImagePicker
+              initialQuery={title || course.title}
+              selectedUrl={coverUrlInput}
+              onSelectUrl={setCoverUrlInput}
+              disabled={uploadingCover}
+              columns={5}
+            />
+
+            {coverUrlInput.trim().startsWith("http") && (
+              <button
+                type="button"
+                onClick={handleCoverUrlApply}
                 disabled={uploadingCover}
-                className="sr-only"
-              />
-            </label>
+                className="btn-primary !min-h-[34px] text-xs"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {uploadingCover ? "Aplicando capa..." : "Aplicar imagem selecionada"}
+              </button>
+            )}
           </div>
         </div>
 

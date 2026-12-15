@@ -18,7 +18,7 @@ export default function LoginPage() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [checking, setChecking] = useState(true);
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -40,7 +40,9 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const endpoint = needsSetup ? "/api/auth/setup" : "/api/auth/login";
-      const payload = needsSetup ? { name, email, password, role: "ADMIN" } : { email, password };
+      const payload = needsSetup
+        ? { name, username, password, role: "ADMIN" }
+        : { username, password };
       const res = await apiFetch<TokenResponse>(endpoint, {
         method: "POST",
         body: JSON.stringify(payload),
@@ -98,16 +100,19 @@ export default function LoginPage() {
           )}
 
           <div>
-            <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-white/80">
-              E-mail
+            <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-white/80">
+              Usuário
             </label>
             <input
-              id="auth-email"
-              type="email"
+              id="auth-username"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="nome@dominio.com"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="ex: diasz"
               className="field-input"
             />
           </div>

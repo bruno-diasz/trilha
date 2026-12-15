@@ -1,16 +1,50 @@
-from fastapi import APIRouter, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import require_admin
+from app.auth import get_current_user, require_admin
 from app.config import settings
 from app.database import get_db
-from app.models import Lesson, User
-from app.schemas import StorageStatsOut
+from app.models import AppSettings, Lesson, User
+from app.schemas import AppSettingsOut, AppSettingsUpdateRequest, StorageStatsOut
 from app.services.streaming import clear_chunk_cache, dir_size_bytes
 
 router = APIRouter(tags=["admin"])
+
+
+async def get_or_create_app_settings(db: AsyncSession) -> AppSettings:
+    cfg = (await db.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+    if cfg is None:
+        cfg = AppSettings(id=1, downloads_enabled=True)
+        db.add(cfg)
+        await db.commit()
+        await db.refresh(cfg)
+    return cfg
+
+
+@router.get("/api/settings", response_model=AppSettingsOut)
+async def get_app_settings(
+    _: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await get_or_create_app_settings(db)
+    return AppSettingsOut.model_validate(cfg)
+
+
+@router.put("/api/admin/settings", response_model=AppSettingsOut)
+async def update_app_settings(
+    body: AppSettingsUpdateRequest,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await get_or_create_app_settings(db)
+    if body.downloads_enabled is not None:
+        cfg.downloads_enabled = body.downloads_enabled
+    await db.commit()
+    await db.refresh(cfg)
+    return AppSettingsOut.model_validate(cfg)
 
 
 @router.get("/api/admin/storage", response_model=StorageStatsOut)
@@ -35,6 +69,108 @@ async def storage_stats(
 async def clear_cache(_: User = Depends(require_admin)):
     freed = clear_chunk_cache()
     return {"ok": True, "freed_bytes": freed}
+
+
+@router.get("/api/admin/image-search")
+async def search_cover_images(
+    q: str = Query(min_length=1, max_length=120),
+    _: User = Depends(require_admin),
+):
+    """
+    Search up to 10 cover images using free public APIs (no API keys required):
+    1) Openverse official public API,
+    2) Wikimedia Commons official public API (fallback/fill).
+    """
+    query = q.strip()
+    results: list[dict] = []
+
+    async with httpx.AsyncClient(follow_redirects=True, timeout=10.0) as client:
+        # 1) Openverse official public image API (no key required)
+        if len(results) < 10:
+            try:
+                resp = await client.get(
+                    "https://api.openverse.org/v1/images/",
+                    params={
+                        "q": query,
+                        "page_size": 12,
+                        "aspect_ratio": "wide",
+                    },
+                    headers={"User-Agent": "TrilhaLMS/1.0"},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    seen = {r["image_url"] for r in results}
+                    for item in data.get("results", []):
+                        url = item.get("url")
+                        thumb = item.get("thumbnail") or url
+                        if not url or url in seen:
+                            continue
+                        # Keep common web image formats
+                        lower_url = url.lower().split("?")[0]
+                        if lower_url.endswith((".svg", ".tif", ".tiff", ".gif")):
+                            continue
+                        seen.add(url)
+                        results.append(
+                            {
+                                "image_url": url,
+                                "thumbnail_url": thumb,
+                                "title": item.get("title") or query,
+                                "source": "Openverse",
+                            }
+                        )
+                        if len(results) >= 10:
+                            break
+            except Exception:
+                pass
+
+        # 3) Wikimedia Commons official public API (fill up to 10 if needed)
+        if len(results) < 10:
+            try:
+                resp = await client.get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": query,
+                        "gsrnamespace": 6,
+                        "gsrlimit": 15,
+                        "prop": "imageinfo",
+                        "iiprop": "url|mime",
+                        "iiurlwidth": 640,
+                        "format": "json",
+                    },
+                    headers={"User-Agent": "TrilhaLMS/1.0"},
+                )
+                if resp.status_code == 200:
+                    pages = resp.json().get("query", {}).get("pages", {})
+                    seen = {r["image_url"] for r in results}
+                    for page in pages.values():
+                        infos = page.get("imageinfo") or []
+                        if not infos:
+                            continue
+                        info = infos[0]
+                        mime = (info.get("mime") or "").lower()
+                        if mime not in {"image/jpeg", "image/png", "image/webp"}:
+                            continue
+                        thumb = info.get("thumburl") or info.get("url")
+                        url = info.get("thumburl") or info.get("url")
+                        if not url or url in seen:
+                            continue
+                        seen.add(url)
+                        results.append(
+                            {
+                                "image_url": url,
+                                "thumbnail_url": thumb,
+                                "title": (page.get("title") or query).replace("File:", ""),
+                                "source": "Wikimedia",
+                            }
+                        )
+                        if len(results) >= 10:
+                            break
+            except Exception:
+                pass
+
+    return results[:10]
 
 
 @router.get("/api/media/thumbs/{filename}")

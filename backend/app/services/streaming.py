@@ -97,14 +97,14 @@ async def stream_local_file(path: Path, start: int, end: int) -> AsyncIterator[b
 
 
 async def _fetch_or_load_block(
-    db: AsyncSession,
-    lesson: Lesson,
+    lesson_id: str,
+    telegram_message_id: int,
     chat_id: int,
     block_index: int,
     file_size: int,
 ) -> bytes:
-    cache_file = settings.chunks_cache_path / f"{lesson.id}_{block_index}.bin"
-    lock_key = f"{lesson.id}:{block_index}"
+    cache_file = settings.chunks_cache_path / f"{lesson_id}_{block_index}.bin"
+    lock_key = f"{lesson_id}:{block_index}"
 
     async with _get_block_lock(lock_key):
         if cache_file.exists():
@@ -120,8 +120,9 @@ async def _fetch_or_load_block(
         if expected_len <= 0:
             return b""
 
-        msg = await telegram_manager.get_message_cached(db, chat_id, lesson.telegram_message_id)
-        client = await telegram_manager.get_client(db)
+        async with AsyncSessionLocal() as db:
+            msg = await telegram_manager.get_message_cached(db, chat_id, telegram_message_id)
+            client = await telegram_manager.get_client(db)
 
         buf = bytearray()
         async with telegram_manager.stream_semaphore:
@@ -145,8 +146,8 @@ async def _fetch_or_load_block(
 
 
 async def stream_telegram_lesson(
-    db: AsyncSession,
-    lesson: Lesson,
+    lesson_id: str,
+    telegram_message_id: int,
     chat_id: int,
     start: int,
     end: int,
@@ -156,7 +157,9 @@ async def stream_telegram_lesson(
     while current <= end:
         block_index = current // CHUNK_BLOCK_SIZE
         block_start = block_index * CHUNK_BLOCK_SIZE
-        block_data = await _fetch_or_load_block(db, lesson, chat_id, block_index, file_size)
+        block_data = await _fetch_or_load_block(
+            lesson_id, telegram_message_id, chat_id, block_index, file_size
+        )
         if not block_data:
             break
 

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user, require_admin
 from app.config import settings
 from app.database import get_db
-from app.models import Course, Lesson, LessonAttachment, LessonNote, LessonProgress, User
+from app.models import AppSettings, Course, Lesson, LessonAttachment, LessonNote, LessonProgress, User
 from app.schemas import (
     LessonUpdateRequest,
     NoteCreateRequest,
@@ -31,6 +31,39 @@ from app.services.telegram_client import telegram_manager
 router = APIRouter(prefix="/api/lessons", tags=["lessons"])
 
 
+async def _assert_downloads_enabled(db: AsyncSession) -> None:
+    cfg = (await db.execute(select(AppSettings).where(AppSettings.id == 1))).scalar_one_or_none()
+    if cfg is not None and not cfg.downloads_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Downloads estão desativados pelo administrador.",
+        )
+
+
+@router.post("/{lesson_id}/thumbnail")
+async def upload_lesson_thumbnail(
+    lesson_id: str,
+    file: UploadFile = File(...),
+    _: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada")
+
+    data = await file.read()
+    if not data or len(data) > 512 * 1024:
+        raise HTTPException(status_code=400, detail="Miniatura inválida ou muito grande (máx. 512 KB)")
+
+    filename = f"lesson_{lesson.course_id}_{lesson.telegram_message_id}.jpg"
+    dest = settings.thumbs_path / filename
+    dest.write_bytes(data)
+
+    lesson.thumbnail_path = filename
+    await db.commit()
+    return {"thumbnail_url": f"/api/media/thumbs/{filename}"}
+
+
 @router.get("/{lesson_id}/stream")
 async def stream_lesson(
     lesson_id: str,
@@ -39,6 +72,9 @@ async def stream_lesson(
     _: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if download:
+        await _assert_downloads_enabled(db)
+
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")
@@ -59,10 +95,12 @@ async def stream_lesson(
             if download:
                 fname = quote(lesson.file_name or f"{lesson.title}.mp4")
                 headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname}"
+            mime_type = lesson.mime_type or "video/mp4"
+            await db.close()
             return StreamingResponse(
                 stream_local_file(local_path, start, end),
                 status_code=206 if range_header else 200,
-                media_type=lesson.mime_type or "video/mp4",
+                media_type=mime_type,
                 headers=headers,
             )
 
@@ -92,10 +130,17 @@ async def stream_lesson(
         fname = quote(lesson.file_name or f"{lesson.title}.mp4")
         headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{fname}"
 
+    # Release DB connection before starting long-lived video stream
+    lesson_id_val = lesson.id
+    tg_msg_id = lesson.telegram_message_id
+    chat_id = course.telegram_chat_id
+    mime_type = lesson.mime_type or "video/mp4"
+    await db.close()
+
     return StreamingResponse(
-        stream_telegram_lesson(db, lesson, course.telegram_chat_id, start, end, file_size),
+        stream_telegram_lesson(lesson_id_val, tg_msg_id, chat_id, start, end, file_size),
         status_code=206 if range_header else 200,
-        media_type=lesson.mime_type or "video/mp4",
+        media_type=mime_type,
         headers=headers,
     )
 
@@ -316,6 +361,7 @@ async def start_module_offline_cache(
     _: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _assert_downloads_enabled(db)
     res = await db.execute(
         select(Lesson)
         .where(Lesson.module_id == module_id, Lesson.is_hidden == False)  # noqa: E712
@@ -349,6 +395,7 @@ async def start_offline_cache(
     _: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await _assert_downloads_enabled(db)
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")

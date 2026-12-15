@@ -2,7 +2,18 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, CheckCircle2, Clock, Flame, Play, Plus, Search, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Bookmark,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Flame,
+  Play,
+  Plus,
+  Search,
+  X,
+} from "lucide-react";
 import {
   apiFetch,
   ContinueWatchingItem,
@@ -11,7 +22,7 @@ import {
   Tag,
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
-import { CourseCard, PriorityValue } from "@/components/CourseCard";
+import { CourseCard } from "@/components/CourseCard";
 import { formatDuration, formatHumanDuration } from "@/lib/format";
 
 interface WeeklyStats {
@@ -40,50 +51,80 @@ export default function DashboardPage() {
   const [continueList, setContinueList] = useState<ContinueWatchingItem[]>([]);
   const [weeklyStats, setWeeklyStats] = useState<WeeklyStats | null>(null);
   const [tags, setTags] = useState<Tag[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [priorityFilter, setPriorityFilter] = useState<string>("all");
+  const [activeTab, setActiveTab] = useState<string>("all");
   const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(() => {
     if (typeof window === "undefined") return 45;
-    const saved = Number(localStorage.getItem("tg_cursos_daily_goal"));
+    const saved = Number(localStorage.getItem("trilha_daily_goal"));
     return saved > 0 ? saved : 45;
   });
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResponse | null>(null);
   const [fetching, setFetching] = useState(true);
+  const [filtering, setFiltering] = useState(false);
 
+  function buildFilterParams() {
+    const params = new URLSearchParams();
+    if (activeTab === "queued") {
+      params.set("priority", "queued");
+    } else if (activeTab !== "all") {
+      params.set("status", activeTab);
+    }
+    if (selectedTag) params.set("tag_id", selectedTag);
+    return params;
+  }
+
+  // Load static/overview dashboard data once when user is ready
   useEffect(() => {
     if (!user) return;
-    setFetching(true);
-    const params = new URLSearchParams();
-    if (statusFilter !== "all") params.set("status", statusFilter);
-    if (priorityFilter !== "all") params.set("priority", priorityFilter);
-    if (selectedTag) params.set("tag_id", selectedTag);
-
+    let cancelled = false;
     Promise.all([
-      apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`),
       apiFetch<ContinueWatchingItem[]>("/api/courses/continue-watching"),
       apiFetch<Tag[]>("/api/courses/tags"),
       apiFetch<WeeklyStats>("/api/courses/stats/weekly").catch(() => null),
-    ])
-      .then(([c, cw, t, st]) => {
-        setCourses(c);
-        setContinueList(cw);
-        setTags(t);
-        setWeeklyStats(st);
-      })
-      .finally(() => setFetching(false));
-  }, [user, statusFilter, priorityFilter, selectedTag]);
+    ]).then(([cw, t, st]) => {
+      if (cancelled) return;
+      setContinueList(cw);
+      setTags(t);
+      setWeeklyStats(st);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
-  async function handlePriorityChange(courseId: string, priority: PriorityValue) {
+  // Load courses when filter changes without wiping the grid with skeletons
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    if (!fetching) {
+      setFiltering(true);
+    }
+    const params = buildFilterParams();
+
+    apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`)
+      .then((c) => {
+        if (!cancelled) setCourses(c);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFetching(false);
+          setFiltering(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, activeTab, selectedTag]);
+
+  async function handleToggleQueue(courseId: string, queued: boolean) {
     await apiFetch(`/api/courses/${courseId}/priority`, {
       method: "PUT",
-      body: JSON.stringify({ priority }),
+      body: JSON.stringify({ priority: queued ? "high" : null }),
     });
-    const params = new URLSearchParams();
-    if (statusFilter !== "all") params.set("status", statusFilter);
-    if (priorityFilter !== "all") params.set("priority", priorityFilter);
-    if (selectedTag) params.set("tag_id", selectedTag);
+    const params = buildFilterParams();
     const updated = await apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`);
     setCourses(updated);
   }
@@ -91,7 +132,7 @@ export default function DashboardPage() {
   function handleDailyGoalChange(minutes: number) {
     setDailyGoalMinutes(minutes);
     if (typeof window !== "undefined") {
-      localStorage.setItem("tg_cursos_daily_goal", String(minutes));
+      localStorage.setItem("trilha_daily_goal", String(minutes));
     }
   }
 
@@ -172,7 +213,12 @@ export default function DashboardPage() {
               </h3>
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
                 {searchResults.courses.map((c) => (
-                  <CourseCard key={c.id} course={c} />
+                  <CourseCard
+                    key={c.id}
+                    course={c}
+                    dailyMinutesGoal={dailyGoalMinutes}
+                    onToggleQueue={handleToggleQueue}
+                  />
                 ))}
               </div>
             </div>
@@ -211,8 +257,13 @@ export default function DashboardPage() {
           )}
 
           {searchResults.courses.length === 0 && searchResults.lessons.length === 0 && (
-            <div className="surface-card py-16 text-center text-sm text-[var(--p-muted)]">
-              Nenhum curso ou aula encontrado para essa busca.
+            <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
+              <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
+                <Search className="h-4 w-4" />
+              </span>
+              <p className="text-sm text-[var(--p-muted)]">
+                Nenhum curso ou aula encontrado para essa busca.
+              </p>
             </div>
           )}
         </section>
@@ -246,17 +297,50 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
-                  <Clock className="h-4 w-4" />
-                </span>
-                <div>
-                  <p className="text-[11px] text-[var(--p-muted)]">Tempo estudado na semana</p>
-                  <p className="font-mono-num text-base font-medium text-white">
-                    {formatHumanDuration(weeklyStats.seconds_studied_week)}
-                  </p>
-                </div>
-              </div>
+              {(() => {
+                const weeklyGoalSeconds = dailyGoalMinutes * 7 * 60;
+                const weeklyGoalPercent =
+                  weeklyGoalSeconds > 0
+                    ? Math.min(100, Math.round((weeklyStats.seconds_studied_week / weeklyGoalSeconds) * 100))
+                    : 0;
+                return (
+                  <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+                      <Clock className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="truncate text-[11px] text-[var(--p-muted)]">Tempo na semana</p>
+                        <select
+                          aria-label="Meta diária de estudo"
+                          value={dailyGoalMinutes}
+                          onChange={(e) => handleDailyGoalChange(Number(e.target.value))}
+                          title="Meta diária usada na barra semanal e na estimativa de dias dos cursos"
+                          className="font-mono-num rounded-[5px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[10px] text-[var(--p-muted)] outline-none transition hover:text-white focus:border-[var(--p-accent)] cursor-pointer"
+                        >
+                          <option value={30}>Meta: 30m/dia</option>
+                          <option value={45}>Meta: 45m/dia</option>
+                          <option value={60}>Meta: 1h/dia</option>
+                          <option value={90}>Meta: 1h30/dia</option>
+                          <option value={120}>Meta: 2h/dia</option>
+                        </select>
+                      </div>
+                      <p className="font-mono-num text-base font-medium text-white">
+                        {formatHumanDuration(weeklyStats.seconds_studied_week)}{" "}
+                        <span className="text-xs font-normal text-[var(--p-muted)]">
+                          / {formatHumanDuration(weeklyGoalSeconds)}
+                        </span>
+                      </p>
+                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-[var(--p-accent)] transition-all duration-300"
+                          style={{ width: `${weeklyGoalPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </section>
           )}
 
@@ -324,7 +408,7 @@ export default function DashboardPage() {
           {/* Catalog Filters + Grid */}
           <section className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filtrar cursos por status">
+              <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filtrar cursos">
                 {[
                   { key: "all", label: "Todos" },
                   { key: "in_progress", label: "Em andamento" },
@@ -334,10 +418,10 @@ export default function DashboardPage() {
                   <button
                     key={tab.key}
                     role="tab"
-                    aria-selected={statusFilter === tab.key}
-                    onClick={() => setStatusFilter(tab.key)}
-                    className={`min-h-[36px] rounded-[8px] px-3.5 text-xs font-medium transition ${
-                      statusFilter === tab.key
+                    aria-selected={activeTab === tab.key}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`min-h-[36px] rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
+                      activeTab === tab.key
                         ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
                         : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
                     }`}
@@ -346,34 +430,26 @@ export default function DashboardPage() {
                   </button>
                 ))}
 
-                <span className="mx-1 hidden h-4 w-px bg-[var(--p-border)] sm:inline-block" aria-hidden="true" />
+                <span
+                  className="mx-1 hidden h-4 w-px bg-[var(--p-border)] sm:inline-block"
+                  aria-hidden="true"
+                />
 
-                <select
-                  aria-label="Filtrar por prioridade"
-                  value={priorityFilter}
-                  onChange={(e) => setPriorityFilter(e.target.value)}
-                  className="min-h-[36px] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] px-3 text-xs text-white/90 outline-none focus:border-[var(--p-accent)] cursor-pointer"
+                <button
+                  role="tab"
+                  aria-selected={activeTab === "queued"}
+                  onClick={() => setActiveTab("queued")}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
+                    activeTab === "queued"
+                      ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                      : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
+                  }`}
                 >
-                  <option value="all">Todas prioridades</option>
-                  <option value="queued">Minha fila</option>
-                  <option value="high">Foco atual</option>
-                  <option value="medium">Próximos</option>
-                  <option value="low">Na fila</option>
-                </select>
-
-                <select
-                  aria-label="Ritmo diário para estimativa de conclusão"
-                  value={dailyGoalMinutes}
-                  onChange={(e) => handleDailyGoalChange(Number(e.target.value))}
-                  title="Ritmo diário usado para calcular os dias restantes de cada curso"
-                  className="font-mono-num min-h-[36px] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] px-3 text-xs text-[var(--p-muted)] outline-none focus:border-[var(--p-accent)] cursor-pointer"
-                >
-                  <option value={30}>Ritmo: 30m/dia</option>
-                  <option value={45}>Ritmo: 45m/dia</option>
-                  <option value={60}>Ritmo: 1h/dia</option>
-                  <option value={90}>Ritmo: 1h30/dia</option>
-                  <option value={120}>Ritmo: 2h/dia</option>
-                </select>
+                  <Bookmark
+                    className={`h-3.5 w-3.5 ${activeTab === "queued" ? "fill-current" : ""}`}
+                  />
+                  Salvos
+                </button>
               </div>
 
               {tags.length > 0 && (
@@ -412,28 +488,67 @@ export default function DashboardPage() {
                 ))}
               </div>
             ) : courses.length === 0 ? (
-              <div className="surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
-                <h2 className="text-lg font-medium text-white">Nenhum curso importado ainda</h2>
-                <p className="mt-2 max-w-md text-sm text-[var(--p-muted)]">
-                  {user.role === "ADMIN"
-                    ? "Conecte sua conta do Telegram no painel Admin e importe seu primeiro grupo para montar a playlist."
-                    : "Aguarde o administrador importar os cursos do Telegram para esta biblioteca."}
-                </p>
-                {user.role === "ADMIN" && (
-                  <Link href="/admin" className="btn-primary mt-6">
-                    Abrir painel Admin
-                    <ArrowUpRight className="h-4 w-4" />
-                  </Link>
-                )}
-              </div>
+              activeTab !== "all" || selectedTag !== "" ? (
+                <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
+                  <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
+                    {activeTab === "queued" ? (
+                      <Bookmark className="h-4 w-4" />
+                    ) : (
+                      <BookOpen className="h-4 w-4" />
+                    )}
+                  </span>
+                  <h2 className="text-base font-medium text-white">
+                    {activeTab === "queued"
+                      ? "Nenhum curso salvo ainda"
+                      : "Nenhum curso encontrado neste filtro"}
+                  </h2>
+                  <p className="mt-2 max-w-md text-sm text-[var(--p-muted)]">
+                    {activeTab === "queued"
+                      ? "Clique no ícone de marcador em qualquer curso para salvá-lo aqui."
+                      : "Tente trocar a aba ou limpar os filtros ativos."}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("all");
+                      setSelectedTag("");
+                    }}
+                    className="btn-secondary mt-5"
+                  >
+                    Ver todos os cursos
+                  </button>
+                </div>
+              ) : (
+                <div className="surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
+                  <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
+                    <BookOpen className="h-4 w-4" />
+                  </span>
+                  <h2 className="text-lg font-medium text-white">Nenhum curso importado ainda</h2>
+                  <p className="mt-2 max-w-md text-sm text-[var(--p-muted)]">
+                    {user.role === "ADMIN"
+                      ? "Conecte sua conta do Telegram em Configurações e importe seu primeiro grupo para montar a playlist."
+                      : "Aguarde o administrador importar os cursos do Telegram para esta biblioteca."}
+                  </p>
+                  {user.role === "ADMIN" && (
+                    <Link href="/admin" className="btn-primary mt-6">
+                      Abrir Configurações
+                      <ArrowUpRight className="h-4 w-4" />
+                    </Link>
+                  )}
+                </div>
+              )
             ) : (
-              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <div
+                className={`grid grid-cols-1 gap-5 transition-opacity duration-150 sm:grid-cols-2 lg:grid-cols-3 ${
+                  filtering ? "opacity-60" : "opacity-100"
+                }`}
+              >
                 {courses.map((course) => (
                   <CourseCard
                     key={course.id}
                     course={course}
                     dailyMinutesGoal={dailyGoalMinutes}
-                    onPriorityChange={handlePriorityChange}
+                    onToggleQueue={handleToggleQueue}
                   />
                 ))}
               </div>
