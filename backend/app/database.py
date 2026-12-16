@@ -60,6 +60,8 @@ def _run_migrations(sync_conn) -> None:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN last_seen_at TIMESTAMP"))
         if "is_blocked" not in cols:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN is_blocked BOOLEAN NOT NULL DEFAULT FALSE"))
+        if "must_change_password" not in cols:
+            sync_conn.execute(text("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"))
         if "failed_login_attempts" not in cols:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"))
 

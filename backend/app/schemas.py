@@ -31,12 +31,18 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: Optional[str] = None
+    new_password: str = Field(min_length=6, max_length=128)
+
+
 class UserOut(BaseModel):
     id: str
     name: str
     username: str
     role: str
     is_blocked: bool = False
+    must_change_password: bool = False
     failed_login_attempts: int = 0
     created_at: datetime
     last_seen_at: Optional[datetime] = None

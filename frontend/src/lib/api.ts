@@ -87,6 +87,7 @@ export interface User {
   username: string;
   role: "ADMIN" | "MEMBER";
   is_blocked?: boolean;
+  must_change_password?: boolean;
   failed_login_attempts?: number;
   created_at: string;
   last_seen_at?: string | null;

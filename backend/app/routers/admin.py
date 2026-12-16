@@ -180,4 +180,4 @@ async def serve_thumbnail(filename: str):
     path = settings.thumbs_path / filename
     if not path.exists():
         raise HTTPException(status_code=404, detail="Imagem não encontrada")
-    return FileResponse(path)
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})

@@ -16,6 +16,7 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -60,6 +61,8 @@ export default function CoursePlayerPage() {
   const [lessonFilter, setLessonFilter] = useState<string>("");
   const [notesVersion, setNotesVersion] = useState(0);
   const [downloadsEnabled, setDownloadsEnabled] = useState(true);
+  const [resettingProgress, setResettingProgress] = useState(false);
+  const activeLessonItemRef = useRef<HTMLButtonElement | null>(null);
   const [overviewTab, setOverviewTab] = useState<"lessons" | "materials">("lessons");
   const [playerTab, setPlayerTab] = useState<"description" | "materials" | "notes">("description");
   const [autoStartVideo, setAutoStartVideo] = useState<boolean>(Boolean(searchParams.get("play")));
@@ -263,6 +266,34 @@ export default function CoursePlayerPage() {
     }
   }
 
+  // Auto-expand active module & smoothly scroll playlist to the current lesson
+  useEffect(() => {
+    if (!isPlayerMode || !activeLessonId || !course) return;
+    const ownerMod = course.modules.find((m) => m.lessons.some((l) => l.id === activeLessonId));
+    if (ownerMod && collapsedModules[ownerMod.id]) {
+      setCollapsedModules((prev) => ({ ...prev, [ownerMod.id]: false }));
+    }
+    const timer = setTimeout(() => {
+      activeLessonItemRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, 60);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeLessonId, isPlayerMode]);
+
+  async function handleResetProgress() {
+    if (!course) return;
+    if (!confirm("Zerar todo o seu progresso neste curso? Suas anotações serão mantidas.")) {
+      return;
+    }
+    setResettingProgress(true);
+    try {
+      await apiFetch(`/api/courses/${course.id}/progress`, { method: "DELETE" });
+      await loadCourse();
+    } finally {
+      setResettingProgress(false);
+    }
+  }
+
   function openLessonInPlayer(lessonId: string, autoPlay = true) {
     setInitialTimeSeconds(null);
     setActiveLessonId(lessonId);
@@ -414,6 +445,19 @@ export default function CoursePlayerPage() {
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               {course.last_lesson_id ? "Continuar assistindo" : "Assistir curso"}
+            </button>
+          )}
+
+          {(course.completed_lessons > 0 || course.progress_percent > 0) && (
+            <button
+              type="button"
+              onClick={handleResetProgress}
+              disabled={resettingProgress}
+              title="Zerar seu progresso neste curso"
+              className="btn-secondary !min-h-[36px] text-xs"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {resettingProgress ? "Zerando..." : "Zerar progresso"}
             </button>
           )}
 
@@ -836,6 +880,7 @@ export default function CoursePlayerPage() {
                           return (
                             <button
                               key={lesson.id}
+                              ref={isActive ? activeLessonItemRef : null}
                               onClick={() => {
                                 setInitialTimeSeconds(null);
                                 setAutoStartVideo(true);

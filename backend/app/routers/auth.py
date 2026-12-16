@@ -9,6 +9,7 @@ from app.auth import create_access_token, get_current_user, hash_password, requi
 from app.database import get_db
 from app.models import Course, Lesson, LessonProgress, User
 from app.schemas import (
+    ChangePasswordRequest,
     LoginRequest,
     RegisterRequest,
     SetupStatusResponse,
@@ -118,6 +119,31 @@ async def me(current_user: User = Depends(get_current_user)):
     return UserOut.model_validate(current_user)
 
 
+@router.post("/change-password", response_model=UserOut)
+async def change_own_password(
+    body: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not current_user.must_change_password:
+        if not body.current_password or not verify_password(
+            body.current_password, current_user.password_hash
+        ):
+            raise HTTPException(status_code=400, detail="Senha atual incorreta")
+
+    if verify_password(body.new_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=400, detail="A nova senha deve ser diferente da senha atual"
+        )
+
+    current_user.password_hash = hash_password(body.new_password)
+    current_user.must_change_password = False
+    current_user.failed_login_attempts = 0
+    await db.commit()
+    await db.refresh(current_user)
+    return UserOut.model_validate(current_user)
+
+
 @router.get("/users", response_model=list[UserOut])
 async def list_users(
     _: User = Depends(require_admin),
@@ -160,6 +186,7 @@ async def list_users(
                 username=u.username,
                 role=u.role,
                 is_blocked=bool(u.is_blocked),
+                must_change_password=bool(u.must_change_password),
                 failed_login_attempts=int(u.failed_login_attempts or 0),
                 created_at=u.created_at,
                 last_seen_at=u.last_seen_at,
@@ -254,6 +281,7 @@ async def create_user(
         username=username,
         password_hash=hash_password(body.password),
         role=body.role,
+        must_change_password=True,
     )
     db.add(user)
     await db.commit()
@@ -302,6 +330,8 @@ async def update_user(
     if body.password is not None:
         user.password_hash = hash_password(body.password)
         user.failed_login_attempts = 0
+        if user.id != admin.id:
+            user.must_change_password = True
 
     if body.is_blocked is not None:
         if body.is_blocked and user.id == admin.id:

@@ -604,6 +604,25 @@ async def upload_course_cover_from_url(
     return _build_course_summary(course, progress_map)
 
 
+@router.delete("/{course_id}/progress", status_code=status.HTTP_204_NO_CONTENT)
+async def reset_course_progress(
+    course_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    lesson_ids = (
+        await db.execute(select(Lesson.id).where(Lesson.course_id == course_id))
+    ).scalars().all()
+    if lesson_ids:
+        await db.execute(
+            delete(LessonProgress).where(
+                LessonProgress.user_id == current_user.id,
+                LessonProgress.lesson_id.in_(lesson_ids),
+            )
+        )
+        await db.commit()
+
+
 @router.delete("/{course_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_course(
     course_id: str,
