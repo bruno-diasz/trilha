@@ -1,15 +1,18 @@
 # Trilha — Plataforma Privada de Cursos (LMS)
 
-Sistema web estilo LMS conectado à sua conta do Telegram (via MTProto / Telethon) para transformar grupos e canais de cursos em uma plataforma organizada com playlists, módulos, streaming sob demanda, cache offline, progresso individual (multiusuário privado) e anotações com timestamps clicáveis.
+Plataforma web estilo LMS conectada à sua conta do Telegram (via MTProto / Telethon) para transformar grupos e canais de cursos em uma biblioteca organizada com playlists, módulos, streaming sob demanda, anotações em Markdown, flashcards com repetição espaçada (SM-2) e acompanhamento multiusuário privado.
 
 ## Principais Recursos
 
-- **Importação Inteligente de Grupos:** Detecta automaticamente vídeos numerados (`#01`, `#A01`, `01 - ...`), mensagens separadoras de módulos (`Módulo 1`, `Seção 2`, etc.), materiais complementares (PDFs, ZIPs) e links nas legendas.
-- **Sincronização Incremental + Curadoria Manual:** Sincronize novas aulas do grupo sem perder renomeações, módulos criados ou aulas ocultadas manualmente.
-- **Streaming Híbrido (`HTTP 206` + Cache LRU + Offline):** Assista direto do Telegram com seek instantâneo e cache compartilhado em blocos de 1 MB, ou baixe aulas específicas para reprodução offline instantânea.
-- **Experiência LMS Completa:** Retoma do segundo exato, marcação automática como concluída em 90%, velocidade (`0.75x` a `2x`), atalhos de teclado (`Espaço`, `J`/`L`, `<`/`>`, `F`), auto-play, tags, busca global e anotações com timestamps clicáveis.
-- **Multiusuário Privado:** Catálogo compartilhado gerenciado pelo Admin; cada amigo/familiar tem sua própria conta, progresso e anotações.
-- **Local-First -> Cloud-Ready:** Roda com SQLite localmente e migra para PostgreSQL na nuvem com `docker-compose.prod.yml`.
+- **Importação Inteligente de Grupos:** Detecta automaticamente vídeos numerados (`#01`, `#A01`, `01 - ...`), mensagens separadoras de módulos (`Módulo 1`, `Seção 2`, índices `=`/`==`), materiais complementares (PDFs, ZIPs) e links nas legendas — com download de thumbnails em segundo plano e escolha de capa (automática, arquivo local ou busca web integrada).
+- **Sincronização Incremental + Curadoria Manual:** Sincronize novas aulas do grupo sem perder renomeações, módulos criados, capas personalizadas ou aulas ocultadas manualmente.
+- **Streaming Sob Demanda (`HTTP 206` + Cache LRU):** Assista direto do Telegram com seek instantâneo e cache temporário compartilhado em blocos de 1 MB (com limite configurável em GB), além de opção de download direto do vídeo para o dispositivo (ativável/desativável pelo admin).
+- **Player Próprio do Trilha:** Controles integrados dentro do vídeo (funcionam no modo padrão, teatro e tela cheia), velocidade (`0.75x` a `2x`), volume retrátil com porcentagem, Picture-in-Picture, auto-play com contador de 5s sem sair da tela cheia, marcadores clicáveis na linha do tempo e atalhos (`Espaço`, `J`/`L`, `Shift+P`/`N`, `<`/`>`, `T`, `F`, `N`, `C`, `Alt+X`, `?`).
+- **Anotações em Markdown ao Vivo:** Editor com barra de formatação, pré-visualização em tempo real, checkboxes clicáveis (`- [ ]`), criação rápida em tela cheia (`N`), edição inline, timestamps clicáveis e exportação em `.md`.
+- **Revisão Espaçada Integrada (estilo Anki / SM-2):** Crie flashcards Frente/Verso em Markdown vinculados ao segundo exato da aula (inclusive em tela cheia com `C` ou convertendo anotações em 1 clique), revise com atalhos de teclado (`Espaço`, `1`–`4`, `Ctrl+Z` para desfazer), pule direto para o momento da aula se errar e exporte para o Anki (`.csv`).
+- **Foco e Consistência:** Timer Pomodoro discreto na barra superior (`25/5` e `50/10`) com opção de tela cheia no foco e alerta sonoro, meta semanal configurável, sequência de estudos, mapa de calor de 42 dias e lista de cursos **Salvos**.
+- **Multiusuário Privado e Administração:** Login por **usuário** (`username`), senhas temporárias com troca obrigatória no 1º acesso, troca de senha pelo perfil, bloqueio manual ou automático após 3 tentativas incorretas, acompanhamento de último acesso e progresso por curso de cada usuário.
+- **Local-First → Cloud-Ready:** Roda com SQLite localmente e migra para PostgreSQL na nuvem com `docker-compose.prod.yml`.
 
 ---
 
@@ -24,10 +27,10 @@ Sistema web estilo LMS conectado à sua conta do Telegram (via MTProto / Teletho
    docker compose up --build
    ```
 3. Acesse **http://localhost:3000** no navegador:
-   - Na primeira abertura, crie a sua conta de **Administrador**.
-   - No menu **Admin & Telegram**, informe seu `api_id` e `api_hash` (obtidos gratuitamente em [my.telegram.org](https://my.telegram.org) -> *API development tools*).
+   - Na primeira abertura, crie a sua conta de **Administrador** (nome, usuário e senha).
+   - No menu **Configurações**, informe seu `api_id` e `api_hash` (obtidos gratuitamente em [my.telegram.org](https://my.telegram.org) → *API development tools*).
    - Faça login com seu número de telefone + código recebido no Telegram.
-   - Clique em **Carregar meus grupos e canais** e importe seus cursos!
+   - Clique em **Carregar grupos e canais** e importe seus cursos!
 
 ---
 
