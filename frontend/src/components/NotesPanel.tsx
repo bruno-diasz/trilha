@@ -9,6 +9,7 @@ import {
   Code,
   Heading2,
   Italic,
+  Layers,
   List,
   Pencil,
   Plus,
@@ -21,10 +22,12 @@ import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText"
 import { formatDuration } from "@/lib/format";
 
 interface NotesPanelProps {
+  courseId?: string;
   lessonId: string;
   getCurrentTime: () => number;
   onSeek: (seconds: number) => void;
   refreshKey?: number;
+  onFlashcardCreated?: () => void;
 }
 
 interface MarkdownComposerProps {
@@ -164,13 +167,25 @@ function MarkdownComposer({
   );
 }
 
-export function NotesPanel({ lessonId, getCurrentTime, onSeek, refreshKey = 0 }: NotesPanelProps) {
+export function NotesPanel({
+  courseId,
+  lessonId,
+  getCurrentTime,
+  onSeek,
+  refreshKey = 0,
+  onFlashcardCreated,
+}: NotesPanelProps) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [convertingNote, setConvertingNote] = useState<Note | null>(null);
+  const [cardFront, setCardFront] = useState("");
+  const [cardBack, setCardBack] = useState("");
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [cardToast, setCardToast] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingId(null);
@@ -225,6 +240,33 @@ export function NotesPanel({ lessonId, getCurrentTime, onSeek, refreshKey = 0 }:
     }).catch(() => {});
   }
 
+  async function handleConvertToFlashcard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!convertingNote || !courseId || !cardFront.trim() || !cardBack.trim()) return;
+    setCreatingCard(true);
+    try {
+      await apiFetch("/api/flashcards", {
+        method: "POST",
+        body: JSON.stringify({
+          course_id: courseId,
+          lesson_id: lessonId,
+          timestamp_seconds: convertingNote.timestamp_seconds,
+          front: cardFront.trim(),
+          back: cardBack.trim(),
+        }),
+      });
+      setConvertingNote(null);
+      setCardFront("");
+      setCardBack("");
+      onFlashcardCreated?.();
+      window.dispatchEvent(new Event("trilha-flashcards-changed"));
+      setCardToast("Flashcard criado a partir da anotação!");
+      setTimeout(() => setCardToast(null), 2500);
+    } finally {
+      setCreatingCard(false);
+    }
+  }
+
   async function handleDelete(noteId: string) {
     await apiFetch(`/api/lessons/notes/${noteId}`, { method: "DELETE" });
     setNotes((prev) => prev.filter((n) => n.id !== noteId));
@@ -233,6 +275,11 @@ export function NotesPanel({ lessonId, getCurrentTime, onSeek, refreshKey = 0 }:
 
   return (
     <div className="space-y-5">
+      {cardToast && (
+        <p className="rounded-[8px] border border-[var(--p-accent)]/35 bg-[var(--p-accent)]/10 px-3.5 py-2 text-xs text-[var(--p-accent)]">
+          {cardToast}
+        </p>
+      )}
       <MarkdownComposer
         value={content}
         onChange={setContent}
@@ -280,6 +327,21 @@ export function NotesPanel({ lessonId, getCurrentTime, onSeek, refreshKey = 0 }:
                     className="min-w-0 flex-1"
                   />
                   <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                    {courseId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConvertingNote(note);
+                          setCardFront("");
+                          setCardBack(note.content);
+                        }}
+                        aria-label="Transformar em flashcard"
+                        title="Transformar em flashcard"
+                        className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:text-[var(--p-accent)] cursor-pointer"
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -306,6 +368,95 @@ export function NotesPanel({ lessonId, getCurrentTime, onSeek, refreshKey = 0 }:
               )}
             </div>
           ))}
+        </div>
+      )}
+
+      {convertingNote && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Transformar anotação em flashcard"
+          onClick={() => !creatingCard && setConvertingNote(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleConvertToFlashcard}
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-[var(--p-accent)]" />
+                <h3 className="text-base font-medium text-white">Criar flashcard</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConvertingNote(null)}
+                className="text-[var(--p-muted)] hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">
+                  Frente (pergunta)
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  autoFocus
+                  value={cardFront}
+                  onChange={(e) => setCardFront(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && cardFront.trim() && cardBack.trim()) {
+                      e.preventDefault();
+                      handleConvertToFlashcard(e as unknown as React.FormEvent);
+                    }
+                  }}
+                  placeholder="Qual pergunta esse trecho responde?"
+                  className="field-input !min-h-[64px] py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">
+                  Verso (resposta)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={cardBack}
+                  onChange={(e) => setCardBack(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && cardFront.trim() && cardBack.trim()) {
+                      e.preventDefault();
+                      handleConvertToFlashcard(e as unknown as React.FormEvent);
+                    }
+                  }}
+                  className="field-input !min-h-[80px] py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--p-border)] pt-4">
+              <button
+                type="button"
+                onClick={() => setConvertingNote(null)}
+                className="btn-secondary !min-h-[34px] text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={creatingCard || !cardFront.trim() || !cardBack.trim()}
+                className="btn-primary !min-h-[34px] text-xs"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {creatingCard ? "Criando..." : "Criar flashcard"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

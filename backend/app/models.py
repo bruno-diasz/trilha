@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -56,6 +57,9 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan"
     )
     course_priorities: Mapped[list["UserCoursePriority"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    flashcards: Mapped[list["Flashcard"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -257,3 +261,32 @@ class UserCoursePriority(Base):
 
     user: Mapped["User"] = relationship(back_populates="course_priorities")
     course: Mapped["Course"] = relationship(back_populates="user_priorities")
+
+
+class Flashcard(Base):
+    __tablename__ = "flashcards"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    course_id: Mapped[str] = mapped_column(ForeignKey("courses.id", ondelete="CASCADE"), index=True)
+    lesson_id: Mapped[Optional[str]] = mapped_column(
+        ForeignKey("lessons.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    timestamp_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    front: Mapped[str] = mapped_column(Text, nullable=False)
+    back: Mapped[str] = mapped_column(Text, nullable=False)
+
+    # SM-2 spaced repetition state
+    ease_factor: Mapped[float] = mapped_column(Float, default=2.5, nullable=False)
+    interval_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    repetitions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    last_reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    user: Mapped["User"] = relationship(back_populates="flashcards")
+    course: Mapped["Course"] = relationship()
+    lesson: Mapped[Optional["Lesson"]] = relationship()

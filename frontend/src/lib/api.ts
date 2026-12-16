@@ -220,3 +220,27 @@ export interface StorageStats {
   offline_lessons_count: number;
   thumbs_bytes: number;
 }
+
+export interface FlashcardItem {
+  id: string;
+  course_id: string;
+  course_title: string;
+  lesson_id?: string | null;
+  lesson_title?: string | null;
+  lesson_code?: string | null;
+  timestamp_seconds?: number | null;
+  front: string;
+  back: string;
+  ease_factor: number;
+  interval_days: number;
+  repetitions: number;
+  due_at: string;
+  last_reviewed_at?: string | null;
+  created_at: string;
+}
+
+export interface FlashcardStats {
+  due_count: number;
+  total_count: number;
+  reviewed_today: number;
+}

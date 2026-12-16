@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Check, KeyRound, Loader2, LogOut, User as UserIcon, X } from "lucide-react";
-import { apiFetch, ApiError } from "@/lib/api";
+import { apiFetch, ApiError, FlashcardStats } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
+import { PomodoroTimer } from "@/components/PomodoroTimer";
 import { TrilhaLogo } from "@/components/TrilhaLogo";
 
 export function Navbar() {
@@ -19,6 +20,19 @@ export function Navbar() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordErr, setPasswordErr] = useState<string | null>(null);
   const [passwordOk, setPasswordOk] = useState(false);
+  const [dueCount, setDueCount] = useState(0);
+
+  useEffect(() => {
+    if (!user || pathname === "/login") return;
+    const refreshDue = () => {
+      apiFetch<FlashcardStats>("/api/flashcards/stats")
+        .then((st) => setDueCount(st.due_count))
+        .catch(() => {});
+    };
+    refreshDue();
+    window.addEventListener("trilha-flashcards-changed", refreshDue);
+    return () => window.removeEventListener("trilha-flashcards-changed", refreshDue);
+  }, [user, pathname]);
 
   if (!user || pathname === "/login") return null;
 
@@ -104,6 +118,21 @@ export function Navbar() {
               >
                 Anotações
               </Link>
+              <Link
+                href="/review"
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${
+                  pathname.startsWith("/review")
+                    ? "bg-[var(--p-surface)] text-white"
+                    : "text-[var(--p-muted)] hover:text-white"
+                }`}
+              >
+                Revisão
+                {dueCount > 0 && (
+                  <span className="font-mono-num rounded-full bg-[var(--p-accent)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--p-accent-ink)]">
+                    {dueCount > 99 ? "99+" : dueCount}
+                  </span>
+                )}
+              </Link>
               {user.role === "ADMIN" && (
                 <Link
                   href="/admin"
@@ -119,7 +148,9 @@ export function Navbar() {
             </nav>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+            <PomodoroTimer />
+
             <button
               type="button"
               onClick={openModal}

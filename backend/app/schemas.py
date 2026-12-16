@@ -303,3 +303,54 @@ class AppSettingsOut(BaseModel):
 
 class AppSettingsUpdateRequest(BaseModel):
     downloads_enabled: Optional[bool] = None
+
+
+# --- Flashcards (Spaced Repetition SM-2) ---
+
+class FlashcardCreateRequest(BaseModel):
+    course_id: str
+    lesson_id: Optional[str] = None
+    timestamp_seconds: Optional[int] = Field(default=None, ge=0)
+    front: str = Field(min_length=1, max_length=4000)
+    back: str = Field(min_length=1, max_length=4000)
+
+
+class FlashcardUpdateRequest(BaseModel):
+    front: Optional[str] = Field(default=None, min_length=1, max_length=4000)
+    back: Optional[str] = Field(default=None, min_length=1, max_length=4000)
+
+
+class FlashcardReviewRequest(BaseModel):
+    quality: int = Field(ge=1, le=4)  # 1=Again, 2=Hard, 3=Good, 4=Easy
+
+
+class FlashcardUndoRequest(BaseModel):
+    ease_factor: float = Field(ge=1.3, le=3.5)
+    interval_days: int = Field(ge=0)
+    repetitions: int = Field(ge=0)
+    due_at: datetime
+    last_reviewed_at: Optional[datetime] = None
+
+
+class FlashcardOut(BaseModel):
+    id: str
+    course_id: str
+    course_title: str
+    lesson_id: Optional[str] = None
+    lesson_title: Optional[str] = None
+    lesson_code: Optional[str] = None
+    timestamp_seconds: Optional[int] = None
+    front: str
+    back: str
+    ease_factor: float
+    interval_days: int
+    repetitions: int
+    due_at: datetime
+    last_reviewed_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class FlashcardStatsOut(BaseModel):
+    due_count: int
+    total_count: int
+    reviewed_today: int

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Clock, Download, FileText, Search, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Check, Clock, Download, FileText, Layers, Pencil, Search, Trash2, X } from "lucide-react";
 import { apiFetch, CourseSummary } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText";
@@ -27,6 +27,14 @@ export default function NotesPage() {
   const [courseFilter, setCourseFilter] = useState<string>("");
   const [query, setQuery] = useState("");
   const [fetching, setFetching] = useState(true);
+  const [convertingNote, setConvertingNote] = useState<GlobalNoteItem | null>(null);
+  const [cardFront, setCardFront] = useState("");
+  const [cardBack, setCardBack] = useState("");
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [cardToast, setCardToast] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editNoteContent, setEditNoteContent] = useState("");
+  const [savingNoteEdit, setSavingNoteEdit] = useState(false);
 
   const loadNotes = useCallback(async (cId: string, q: string) => {
     setFetching(true);
@@ -62,6 +70,49 @@ export default function NotesPage() {
       method: "PATCH",
       body: JSON.stringify({ content: nextContent }),
     }).catch(() => {});
+  }
+
+  async function handleConvertToFlashcard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!convertingNote || !cardFront.trim() || !cardBack.trim()) return;
+    setCreatingCard(true);
+    try {
+      await apiFetch("/api/flashcards", {
+        method: "POST",
+        body: JSON.stringify({
+          course_id: convertingNote.course_id,
+          lesson_id: convertingNote.lesson_id,
+          timestamp_seconds: convertingNote.timestamp_seconds,
+          front: cardFront.trim(),
+          back: cardBack.trim(),
+        }),
+      });
+      setConvertingNote(null);
+      setCardFront("");
+      setCardBack("");
+      window.dispatchEvent(new Event("trilha-flashcards-changed"));
+      setCardToast("Flashcard criado! Já aparece na aba Revisão.");
+      setTimeout(() => setCardToast(null), 2600);
+    } finally {
+      setCreatingCard(false);
+    }
+  }
+
+  async function handleSaveNoteEdit(noteId: string) {
+    if (!editNoteContent.trim() || savingNoteEdit) return;
+    setSavingNoteEdit(true);
+    try {
+      await apiFetch(`/api/lessons/notes/${noteId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ content: editNoteContent.trim() }),
+      });
+      setNotes((prev) =>
+        prev.map((n) => (n.id === noteId ? { ...n, content: editNoteContent.trim() } : n))
+      );
+      setEditingNoteId(null);
+    } finally {
+      setSavingNoteEdit(false);
+    }
   }
 
   async function handleDelete(noteId: string) {
@@ -167,6 +218,12 @@ export default function NotesPage() {
         </div>
       </section>
 
+      {cardToast && (
+        <p className="rounded-[8px] border border-[var(--p-accent)]/35 bg-[var(--p-accent)]/10 px-4 py-2.5 text-xs text-[var(--p-accent)]">
+          {cardToast}
+        </p>
+      )}
+
       {fetching ? (
         <div className="space-y-3">
           {[1, 2, 3].map((i) => (
@@ -223,6 +280,33 @@ export default function NotesPage() {
                     </Link>
 
                     <button
+                      type="button"
+                      onClick={() => {
+                        setEditingNoteId(note.id);
+                        setEditNoteContent(note.content);
+                      }}
+                      aria-label="Editar anotação"
+                      title="Editar anotação"
+                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-white hover:opacity-100 cursor-pointer"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvertingNote(note);
+                        setCardFront("");
+                        setCardBack(note.content);
+                      }}
+                      aria-label="Transformar em flashcard"
+                      title="Transformar em flashcard"
+                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-[var(--p-accent)] hover:opacity-100 cursor-pointer"
+                    >
+                      <Layers className="h-4 w-4" />
+                    </button>
+
+                    <button
                       onClick={() => handleDelete(note.id)}
                       aria-label="Excluir anotação"
                       className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-red-400 hover:opacity-100"
@@ -232,14 +316,155 @@ export default function NotesPage() {
                   </div>
                 </div>
 
-                <MarkdownText
-                  content={note.content}
-                  onToggleTask={(lineIdx) => handleToggleTask(note, lineIdx)}
-                  className="mt-3.5"
-                />
+                {editingNoteId === note.id ? (
+                  <div className="mt-3.5 space-y-2.5">
+                    <textarea
+                      rows={4}
+                      autoFocus
+                      value={editNoteContent}
+                      onChange={(e) => setEditNoteContent(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && editNoteContent.trim()) {
+                          e.preventDefault();
+                          handleSaveNoteEdit(note.id);
+                        } else if (e.key === "Escape") {
+                          setEditingNoteId(null);
+                        }
+                      }}
+                      className="field-input !min-h-[96px] py-2.5 text-sm"
+                    />
+                    {editNoteContent.trim().length > 0 && (
+                      <div className="rounded-[8px] border border-dashed border-[var(--p-border)] bg-white/[0.02] px-3.5 py-2.5">
+                        <p className="font-mono-num mb-1 text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
+                          Pré-visualização
+                        </p>
+                        <MarkdownText content={editNoteContent} />
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-num text-[10px] text-[var(--p-muted)]">
+                        Ctrl+Enter salva · Esc cancela
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingNoteId(null)}
+                          className="btn-secondary !min-h-[32px] !px-2.5 text-xs"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveNoteEdit(note.id)}
+                          disabled={savingNoteEdit || !editNoteContent.trim()}
+                          className="btn-primary !min-h-[32px] !px-3 text-xs"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {savingNoteEdit ? "Salvando..." : "Salvar"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <MarkdownText
+                    content={note.content}
+                    onToggleTask={(lineIdx) => handleToggleTask(note, lineIdx)}
+                    className="mt-3.5"
+                  />
+                )}
               </article>
             );
           })}
+        </div>
+      )}
+
+      {convertingNote && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Transformar anotação em flashcard"
+          onClick={() => !creatingCard && setConvertingNote(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleConvertToFlashcard}
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-[var(--p-accent)]" />
+                <h2 className="text-base font-medium text-white">Criar flashcard</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConvertingNote(null)}
+                className="text-[var(--p-muted)] hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">
+                  Frente (pergunta)
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  autoFocus
+                  value={cardFront}
+                  onChange={(e) => setCardFront(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && cardFront.trim() && cardBack.trim()) {
+                      e.preventDefault();
+                      handleConvertToFlashcard(e as unknown as React.FormEvent);
+                    }
+                  }}
+                  placeholder="Qual pergunta esse trecho responde?"
+                  className="field-input !min-h-[64px] py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">
+                  Verso (resposta)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  value={cardBack}
+                  onChange={(e) => setCardBack(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && cardFront.trim() && cardBack.trim()) {
+                      e.preventDefault();
+                      handleConvertToFlashcard(e as unknown as React.FormEvent);
+                    }
+                  }}
+                  className="field-input !min-h-[80px] py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-[var(--p-border)] pt-4">
+              <button
+                type="button"
+                onClick={() => setConvertingNote(null)}
+                className="btn-secondary !min-h-[34px] text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={creatingCard || !cardFront.trim() || !cardBack.trim()}
+                className="btn-primary !min-h-[34px] text-xs"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {creatingCard ? "Criando..." : "Criar flashcard"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

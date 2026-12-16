@@ -14,7 +14,7 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user, require_admin
 from app.config import settings
 from app.database import get_db
-from app.models import Course, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
+from app.models import Course, Flashcard, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
 from app.schemas import (
     AttachmentOut,
     ContinueWatchingItem,
@@ -170,13 +170,16 @@ async def weekly_study_stats(
     lessons_completed_week = 0
     seconds_studied_week = 0
     active_dates: set = set()
+    day_counts: dict = {}
 
     for prog in entries:
         watched_dt = prog.last_watched_at
         if watched_dt:
             if watched_dt.tzinfo is None:
                 watched_dt = watched_dt.replace(tzinfo=timezone.utc)
-            active_dates.add(watched_dt.date())
+            d = watched_dt.date()
+            active_dates.add(d)
+            day_counts[d] = day_counts.get(d, 0) + 1
             if watched_dt >= week_ago:
                 if prog.is_completed and prog.lesson:
                     seconds_studied_week += prog.lesson.duration_seconds or prog.position_seconds
@@ -187,9 +190,26 @@ async def weekly_study_stats(
         if prog.is_completed and comp_dt:
             if comp_dt.tzinfo is None:
                 comp_dt = comp_dt.replace(tzinfo=timezone.utc)
-            active_dates.add(comp_dt.date())
+            d = comp_dt.date()
+            active_dates.add(d)
+            day_counts[d] = day_counts.get(d, 0) + 1
             if comp_dt >= week_ago:
                 lessons_completed_week += 1
+
+    # Also count flashcard reviews in consistency heatmap & streak
+    fc_res = await db.execute(
+        select(Flashcard.last_reviewed_at).where(
+            Flashcard.user_id == current_user.id,
+            Flashcard.last_reviewed_at.is_not(None),
+        )
+    )
+    for (rev_dt,) in fc_res.all():
+        if rev_dt:
+            if rev_dt.tzinfo is None:
+                rev_dt = rev_dt.replace(tzinfo=timezone.utc)
+            d = rev_dt.date()
+            active_dates.add(d)
+            day_counts[d] = day_counts.get(d, 0) + 1
 
     # Compute consecutive study streak up to today (or yesterday if user hasn't studied today yet)
     today = now.date()
@@ -199,11 +219,20 @@ async def weekly_study_stats(
         streak_days += 1
         cursor -= timedelta(days=1)
 
+    heatmap = [
+        {
+            "date": (today - timedelta(days=offset)).isoformat(),
+            "count": day_counts.get(today - timedelta(days=offset), 0),
+        }
+        for offset in range(41, -1, -1)
+    ]
+
     return {
         "streak_days": streak_days,
         "lessons_completed_week": lessons_completed_week,
         "seconds_studied_week": seconds_studied_week,
         "active_days_week": sum(1 for d in active_dates if d >= week_ago.date()),
+        "heatmap": heatmap,
     }
 
 

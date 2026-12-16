@@ -32,7 +32,16 @@ import { formatDuration } from "@/lib/format";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
+export interface TimelineMarker {
+  time: number;
+  type: "note" | "flashcard";
+  label: string;
+  content: string;
+  back?: string;
+}
+
 interface VideoPlayerProps {
+  courseId?: string;
   lesson: Lesson;
   autoStart?: boolean;
   initialTimeSeconds?: number | null;
@@ -46,10 +55,13 @@ interface VideoPlayerProps {
   onTimeRefReady?: (getTime: () => number, seekTo: (sec: number) => void) => void;
   onThumbnailCaptured?: (lessonId: string, thumbnailUrl: string) => void;
   onNoteCreated?: () => void;
+  onFlashcardCreated?: () => void;
   downloadsEnabled?: boolean;
+  markers?: TimelineMarker[];
 }
 
 export function VideoPlayer({
+  courseId,
   lesson,
   autoStart = false,
   initialTimeSeconds = null,
@@ -63,7 +75,9 @@ export function VideoPlayer({
   onTimeRefReady,
   onThumbnailCaptured,
   onNoteCreated,
+  onFlashcardCreated,
   downloadsEnabled = true,
+  markers = [],
 }: VideoPlayerProps) {
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -82,6 +96,7 @@ export function VideoPlayer({
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState(0);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [pomodoroHud, setPomodoroHud] = useState<{ active: boolean; phase: string; label: string } | null>(null);
 
   const [volume, setVolume] = useState<number>(() => {
     if (typeof window === "undefined") return 1;
@@ -116,10 +131,15 @@ export function VideoPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showQuickNote, setShowQuickNote] = useState(false);
+  const [quickMode, setQuickMode] = useState<"note" | "flashcard">("note");
   const [quickNoteText, setQuickNoteText] = useState("");
+  const [quickCardFront, setQuickCardFront] = useState("");
+  const [quickCardBack, setQuickCardBack] = useState("");
   const [quickNoteTime, setQuickNoteTime] = useState(0);
   const [savingQuickNote, setSavingQuickNote] = useState(false);
   const [quickNoteToast, setQuickNoteToast] = useState<string | null>(null);
+  const [inspectMarker, setInspectMarker] = useState<TimelineMarker | null>(null);
+  const [inspectMarkerReveal, setInspectMarkerReveal] = useState(false);
   const wasPlayingBeforeNoteRef = useRef(false);
 
   const saveProgress = useCallback(
@@ -156,6 +176,15 @@ export function VideoPlayer({
   }, []);
 
   useEffect(() => {
+    function onPomodoro(e: Event) {
+      const detail = (e as CustomEvent<{ active: boolean; phase: string; label: string }>).detail;
+      setPomodoroHud(detail || null);
+    }
+    window.addEventListener("trilha-pomodoro", onPomodoro);
+    return () => window.removeEventListener("trilha-pomodoro", onPomodoro);
+  }, []);
+
+  useEffect(() => {
     return () => {
       if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
     };
@@ -183,6 +212,7 @@ export function VideoPlayer({
     setDuration(lesson.duration_seconds || 0);
     setBufferedPercent(0);
     setShowSpeedMenu(false);
+    setInspectMarker(null);
     thumbCapturedRef.current = Boolean(lesson.thumbnail_url);
     lastSavedRef.current = lesson.progress.position_seconds || 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -216,19 +246,21 @@ export function VideoPlayer({
     }
   }, [volume, isMuted]);
 
-  const openQuickNote = useCallback(() => {
+  const openQuickNote = useCallback((mode: "note" | "flashcard" = "note") => {
     const vid = videoRef.current;
     const ts = Math.floor(vid?.currentTime || 0);
     setQuickNoteTime(ts);
+    setQuickMode(mode === "flashcard" && courseId ? "flashcard" : "note");
     wasPlayingBeforeNoteRef.current = Boolean(vid && !vid.paused);
     if (vid && !vid.paused) {
       vid.pause();
     }
     setShowSpeedMenu(false);
     setShowShortcuts(false);
+    setInspectMarker(null);
     setShowQuickNote(true);
     setControlsVisible(true);
-  }, []);
+  }, [courseId]);
 
   const closeQuickNote = useCallback((resume = true) => {
     setShowQuickNote(false);
@@ -239,23 +271,50 @@ export function VideoPlayer({
   }, []);
 
   async function handleSaveQuickNote() {
-    if (!quickNoteText.trim() || savingQuickNote) return;
-    setSavingQuickNote(true);
-    try {
-      await apiFetch(`/api/lessons/${lesson.id}/notes`, {
-        method: "POST",
-        body: JSON.stringify({
-          timestamp_seconds: quickNoteTime,
-          content: quickNoteText.trim(),
-        }),
-      });
-      setQuickNoteText("");
-      closeQuickNote(true);
-      onNoteCreated?.();
-      setQuickNoteToast(`Anotação salva em ${formatDuration(quickNoteTime)}`);
-      setTimeout(() => setQuickNoteToast(null), 2600);
-    } finally {
-      setSavingQuickNote(false);
+    if (savingQuickNote) return;
+    if (quickMode === "note") {
+      if (!quickNoteText.trim()) return;
+      setSavingQuickNote(true);
+      try {
+        await apiFetch(`/api/lessons/${lesson.id}/notes`, {
+          method: "POST",
+          body: JSON.stringify({
+            timestamp_seconds: quickNoteTime,
+            content: quickNoteText.trim(),
+          }),
+        });
+        setQuickNoteText("");
+        closeQuickNote(true);
+        onNoteCreated?.();
+        setQuickNoteToast(`Anotação salva em ${formatDuration(quickNoteTime)}`);
+        setTimeout(() => setQuickNoteToast(null), 2600);
+      } finally {
+        setSavingQuickNote(false);
+      }
+    } else {
+      if (!courseId || !quickCardFront.trim() || !quickCardBack.trim()) return;
+      setSavingQuickNote(true);
+      try {
+        await apiFetch("/api/flashcards", {
+          method: "POST",
+          body: JSON.stringify({
+            course_id: courseId,
+            lesson_id: lesson.id,
+            timestamp_seconds: quickNoteTime,
+            front: quickCardFront.trim(),
+            back: quickCardBack.trim(),
+          }),
+        });
+        setQuickCardFront("");
+        setQuickCardBack("");
+        closeQuickNote(true);
+        onFlashcardCreated?.();
+        window.dispatchEvent(new Event("trilha-flashcards-changed"));
+        setQuickNoteToast(`Flashcard salvo em ${formatDuration(quickNoteTime)}`);
+        setTimeout(() => setQuickNoteToast(null), 2600);
+      } finally {
+        setSavingQuickNote(false);
+      }
     }
   }
 
@@ -295,6 +354,16 @@ export function VideoPlayer({
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement)?.tagName;
+      if (e.altKey && e.key.toLowerCase() === "x") {
+        if (showQuickNote || inspectMarker || showShortcuts || showSpeedMenu) {
+          e.preventDefault();
+          setShowShortcuts(false);
+          setShowSpeedMenu(false);
+          setInspectMarker(null);
+          if (showQuickNote) closeQuickNote(true);
+        }
+        return;
+      }
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const vid = videoRef.current;
       if (!vid) return;
@@ -334,7 +403,17 @@ export function VideoPlayer({
         e.key.toLowerCase() === "n"
       ) {
         e.preventDefault();
-        openQuickNote();
+        openQuickNote("note");
+      } else if (
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "c" &&
+        courseId
+      ) {
+        e.preventDefault();
+        openQuickNote("flashcard");
       } else if (e.shiftKey && e.key.toLowerCase() === "p") {
         if (hasPrev) {
           e.preventDefault();
@@ -356,6 +435,7 @@ export function VideoPlayer({
       } else if (e.key === "Escape") {
         setShowShortcuts(false);
         setShowSpeedMenu(false);
+        setInspectMarker(null);
         if (showQuickNote) closeQuickNote(true);
       }
     }
@@ -374,6 +454,9 @@ export function VideoPlayer({
     openQuickNote,
     closeQuickNote,
     showQuickNote,
+    inspectMarker,
+    showShortcuts,
+    showSpeedMenu,
     toggleMute,
   ]);
 
@@ -517,6 +600,7 @@ export function VideoPlayer({
     showSpeedMenu ||
     showShortcuts ||
     showQuickNote ||
+    Boolean(inspectMarker) ||
     isScrubbing ||
     countdown !== null;
 
@@ -606,17 +690,32 @@ export function VideoPlayer({
               </button>
             )}
 
-            {/* Fullscreen top lesson title bar */}
+            {/* Fullscreen top bar: lesson title + active Pomodoro pill */}
             {isFullscreen && (
               <div
-                className={`pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/75 to-transparent px-5 pb-8 pt-4 transition-opacity duration-200 ${
-                  showHud ? "opacity-100" : "opacity-0"
+                className={`pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-4 bg-gradient-to-b from-black/75 to-transparent px-5 pb-8 pt-4 transition-opacity duration-200 ${
+                  showHud || pomodoroHud?.active ? "opacity-100" : "opacity-0"
                 }`}
               >
-                <p className="truncate text-sm font-medium text-white/95">
+                <p
+                  className={`truncate text-sm font-medium text-white/95 transition-opacity duration-200 ${
+                    showHud ? "opacity-100" : "opacity-0"
+                  }`}
+                >
                   {lesson.lesson_code ? `${lesson.lesson_code} · ` : ""}
                   {lesson.title}
                 </p>
+                {pomodoroHud?.active && (
+                  <span
+                    className={`font-mono-num shrink-0 rounded-[7px] border px-2.5 py-1 text-xs backdrop-blur-sm ${
+                      pomodoroHud.phase === "break"
+                        ? "border-sky-400/40 bg-black/70 text-sky-300"
+                        : "border-[var(--p-accent)]/40 bg-black/70 text-[var(--p-accent)]"
+                    }`}
+                  >
+                    {pomodoroHud.phase === "break" ? "Pausa" : "Foco"} · {pomodoroHud.label}
+                  </span>
+                )}
               </div>
             )}
 
@@ -672,6 +771,39 @@ export function VideoPlayer({
                       style={{ width: `${playedPercent}%` }}
                     />
                   </div>
+
+                  {/* Note & Flashcard timeline markers */}
+                  {duration > 0 &&
+                    markers.map((m, idx) => {
+                      const leftPct = Math.max(0.5, Math.min(99.5, (m.time / duration) * 100));
+                      return (
+                        <button
+                          key={`${m.type}-${m.time}-${idx}`}
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (videoRef.current) {
+                              videoRef.current.currentTime = m.time;
+                              setCurrentTime(m.time);
+                            }
+                            setShowQuickNote(false);
+                            setInspectMarker(m);
+                            setInspectMarkerReveal(false);
+                          }}
+                          title={`${formatDuration(m.time)} · ${
+                            m.type === "note" ? "Anotação" : "Flashcard"
+                          }: ${m.label}`}
+                          aria-label={`Ir para ${m.type === "note" ? "anotação" : "flashcard"} em ${formatDuration(m.time)}`}
+                          style={{ left: `${leftPct}%` }}
+                          className={`absolute top-1/2 z-10 h-2.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform hover:scale-150 cursor-pointer ${
+                            m.type === "flashcard"
+                              ? "bg-sky-400 shadow-[0_0_4px_rgba(56,189,248,0.8)]"
+                              : "bg-white shadow-[0_0_4px_rgba(255,255,255,0.8)]"
+                          }`}
+                        />
+                      );
+                    })}
 
                   <span
                     style={{ left: `${playedPercent}%` }}
@@ -797,10 +929,10 @@ export function VideoPlayer({
                   <div className="flex items-center gap-0.5 sm:gap-1">
                     <button
                       type="button"
-                      onClick={() => (showQuickNote ? closeQuickNote(true) : openQuickNote())}
+                      onClick={() => (showQuickNote ? closeQuickNote(true) : openQuickNote("note"))}
                       aria-pressed={showQuickNote}
-                      aria-label="Anotação rápida"
-                      title="Anotação rápida (N)"
+                      aria-label="Anotação ou flashcard rápido"
+                      title="Anotação (N) ou Flashcard (C)"
                       className={`flex h-8 w-8 items-center justify-center rounded-[7px] transition cursor-pointer ${
                         showQuickNote
                           ? "bg-[var(--p-accent)]/15 text-[var(--p-accent)]"
@@ -914,7 +1046,8 @@ export function VideoPlayer({
                             {[
                               ["Espaço / K", "Play / Pause"],
                               ["J / L", "Voltar / Avançar 10s"],
-                              ["N", "Anotação rápida"],
+                              ["N / C", "Anotação / Flashcard"],
+                              ["Alt + X", "Fechar painel (sem sair de tela cheia)"],
                               ["Shift + P / N", "Aula anterior / próxima"],
                               ["< / >", "Velocidade"],
                               ["T", "Modo teatro"],
@@ -981,18 +1114,44 @@ export function VideoPlayer({
           </>
         )}
 
-        {/* Quick Note overlay inside player (works in fullscreen!) */}
+        {/* Quick Note / Quick Flashcard overlay inside player (works in fullscreen!) */}
         {showQuickNote && (
           <div
             onClick={(e) => e.stopPropagation()}
             role="dialog"
-            aria-label="Anotação rápida"
+            aria-label={quickMode === "note" ? "Anotação rápida" : "Flashcard rápido"}
             className="surface-card absolute right-4 top-4 z-30 w-[calc(100%-2rem)] max-w-sm space-y-3 border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <StickyNote className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                <span className="text-xs font-medium text-white">Anotação rápida</span>
+                {courseId ? (
+                  <div className="inline-flex rounded-[7px] border border-[var(--p-border)] bg-[var(--p-bg)] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setQuickMode("note")}
+                      className={`rounded-[5px] px-2 py-0.5 font-medium transition cursor-pointer ${
+                        quickMode === "note"
+                          ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                          : "text-[var(--p-muted)] hover:text-white"
+                      }`}
+                    >
+                      Anotação
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickMode("flashcard")}
+                      className={`rounded-[5px] px-2 py-0.5 font-medium transition cursor-pointer ${
+                        quickMode === "flashcard"
+                          ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                          : "text-[var(--p-muted)] hover:text-white"
+                      }`}
+                    >
+                      Flashcard
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-xs font-medium text-white">Anotação rápida</span>
+                )}
                 <span className="font-mono-num inline-flex items-center gap-1 rounded-[5px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--p-accent)]">
                   <Clock className="h-2.5 w-2.5" />
                   {formatDuration(quickNoteTime)}
@@ -1001,50 +1160,160 @@ export function VideoPlayer({
               <button
                 type="button"
                 onClick={() => closeQuickNote(true)}
-                aria-label="Fechar anotação rápida"
+                aria-label="Fechar painel rápido"
                 className="text-[var(--p-muted)] transition hover:text-white cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <textarea
-              rows={3}
-              autoFocus
-              value={quickNoteText}
-              onChange={(e) => setQuickNoteText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && quickNoteText.trim()) {
-                  e.preventDefault();
-                  handleSaveQuickNote();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  closeQuickNote(true);
-                }
-              }}
-              placeholder="Escreva em Markdown (# título, **negrito**, - [ ] tarefa)..."
-              className="field-input !min-h-[78px] resize-y py-2 text-xs"
-            />
+            {quickMode === "note" ? (
+              <>
+                <textarea
+                  rows={3}
+                  autoFocus
+                  value={quickNoteText}
+                  onChange={(e) => setQuickNoteText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && quickNoteText.trim()) {
+                      e.preventDefault();
+                      handleSaveQuickNote();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeQuickNote(true);
+                    }
+                  }}
+                  placeholder="Escreva em Markdown (# título, **negrito**, - [ ] tarefa)..."
+                  className="field-input !min-h-[78px] resize-y py-2 text-xs"
+                />
 
-            {quickNoteText.trim().length > 0 && (
-              <div className="max-h-28 overflow-y-auto rounded-[6px] border border-dashed border-[var(--p-border)] bg-black/35 px-3 py-2">
-                <MarkdownText content={quickNoteText} />
+                {quickNoteText.trim().length > 0 && (
+                  <div className="max-h-28 overflow-y-auto rounded-[6px] border border-dashed border-[var(--p-border)] bg-black/35 px-3 py-2">
+                    <MarkdownText content={quickNoteText} />
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-2">
+                <textarea
+                  rows={2}
+                  autoFocus
+                  value={quickCardFront}
+                  onChange={(e) => setQuickCardFront(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.ctrlKey || e.metaKey) &&
+                      e.key === "Enter" &&
+                      quickCardFront.trim() &&
+                      quickCardBack.trim()
+                    ) {
+                      e.preventDefault();
+                      handleSaveQuickNote();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeQuickNote(true);
+                    }
+                  }}
+                  placeholder="Frente (pergunta ou conceito)..."
+                  className="field-input !min-h-[58px] resize-y py-2 text-xs"
+                />
+                <textarea
+                  rows={2}
+                  value={quickCardBack}
+                  onChange={(e) => setQuickCardBack(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.ctrlKey || e.metaKey) &&
+                      e.key === "Enter" &&
+                      quickCardFront.trim() &&
+                      quickCardBack.trim()
+                    ) {
+                      e.preventDefault();
+                      handleSaveQuickNote();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeQuickNote(true);
+                    }
+                  }}
+                  placeholder="Verso (resposta em Markdown)..."
+                  className="field-input !min-h-[58px] resize-y py-2 text-xs"
+                />
               </div>
             )}
 
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono-num text-[10px] text-[var(--p-muted)]">
-                Ctrl+Enter salva · Esc fecha
+                Ctrl+Enter salva · Alt+X fecha
               </span>
               <button
                 type="button"
                 onClick={handleSaveQuickNote}
-                disabled={savingQuickNote || !quickNoteText.trim()}
+                disabled={
+                  savingQuickNote ||
+                  (quickMode === "note"
+                    ? !quickNoteText.trim()
+                    : !quickCardFront.trim() || !quickCardBack.trim())
+                }
                 className="btn-primary !min-h-[32px] !px-3 text-xs"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {savingQuickNote ? "Salvando..." : "Salvar"}
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Marker inspection card inside player (view note or flashcard during video/fullscreen) */}
+        {inspectMarker && !showQuickNote && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-label={inspectMarker.type === "note" ? "Consultar anotação" : "Consultar flashcard"}
+            className="surface-card absolute right-4 top-4 z-30 w-[calc(100%-2rem)] max-w-sm space-y-3 border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`font-mono-num rounded-[5px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                    inspectMarker.type === "flashcard"
+                      ? "border-sky-400/35 bg-sky-500/12 text-sky-300"
+                      : "border-[var(--p-accent)]/35 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                  }`}
+                >
+                  {inspectMarker.type === "flashcard" ? "Flashcard" : "Anotação"}
+                </span>
+                <span className="font-mono-num inline-flex items-center gap-1 text-[11px] text-[var(--p-muted)]">
+                  <Clock className="h-3 w-3" />
+                  {formatDuration(inspectMarker.time)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectMarker(null)}
+                aria-label="Fechar consulta"
+                className="text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto pr-1">
+              <MarkdownText content={inspectMarker.content} />
+              {inspectMarker.type === "flashcard" && inspectMarker.back && (
+                <div className="mt-3 border-t border-dashed border-[var(--p-border)] pt-2.5">
+                  {inspectMarkerReveal ? (
+                    <MarkdownText content={inspectMarker.back} />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setInspectMarkerReveal(true)}
+                      className="btn-secondary !min-h-[30px] w-full text-xs"
+                    >
+                      Ver resposta
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

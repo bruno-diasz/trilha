@@ -24,12 +24,15 @@ import {
   apiFetch,
   attachmentDownloadUrl,
   CourseDetail,
+  FlashcardItem,
   Lesson,
   mediaUrl,
+  Note,
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
-import { VideoPlayer } from "@/components/VideoPlayer";
+import { TimelineMarker, VideoPlayer } from "@/components/VideoPlayer";
 import { NotesPanel } from "@/components/NotesPanel";
+import { FlashcardsPanel } from "@/components/FlashcardsPanel";
 import { RichDescription } from "@/components/RichDescription";
 import { formatBytes, formatDuration, formatHumanDuration } from "@/lib/format";
 
@@ -60,11 +63,13 @@ export default function CoursePlayerPage() {
   }
   const [lessonFilter, setLessonFilter] = useState<string>("");
   const [notesVersion, setNotesVersion] = useState(0);
+  const [flashcardsVersion, setFlashcardsVersion] = useState(0);
+  const [lessonMarkers, setLessonMarkers] = useState<TimelineMarker[]>([]);
   const [downloadsEnabled, setDownloadsEnabled] = useState(true);
   const [resettingProgress, setResettingProgress] = useState(false);
   const activeLessonItemRef = useRef<HTMLButtonElement | null>(null);
   const [overviewTab, setOverviewTab] = useState<"lessons" | "materials">("lessons");
-  const [playerTab, setPlayerTab] = useState<"description" | "materials" | "notes">("description");
+  const [playerTab, setPlayerTab] = useState<"description" | "materials" | "notes" | "flashcards">("description");
   const [autoStartVideo, setAutoStartVideo] = useState<boolean>(Boolean(searchParams.get("play")));
 
   const initialTimeParam = searchParams.get("t");
@@ -112,6 +117,41 @@ export default function CoursePlayerPage() {
       .then((res) => setDownloadsEnabled(res.downloads_enabled))
       .catch(() => {});
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !activeLessonId) {
+      setLessonMarkers([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      apiFetch<Note[]>(`/api/lessons/${activeLessonId}/notes`).catch(() => []),
+      apiFetch<FlashcardItem[]>(`/api/flashcards?lesson_id=${activeLessonId}`).catch(() => []),
+    ]).then(([notes, cards]) => {
+      if (cancelled) return;
+      const next: TimelineMarker[] = [
+        ...notes.map((n) => ({
+          time: n.timestamp_seconds,
+          type: "note" as const,
+          label: n.content.replace(/\s+/g, " ").slice(0, 60),
+          content: n.content,
+        })),
+        ...cards
+          .filter((c) => c.timestamp_seconds !== null && c.timestamp_seconds !== undefined)
+          .map((c) => ({
+            time: c.timestamp_seconds as number,
+            type: "flashcard" as const,
+            label: c.front.replace(/\s+/g, " ").slice(0, 60),
+            content: c.front,
+            back: c.back,
+          })),
+      ];
+      setLessonMarkers(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeLessonId, notesVersion, flashcardsVersion]);
 
   const filteredModules = useMemo(() => {
     if (!course) return [];
@@ -671,6 +711,7 @@ export default function CoursePlayerPage() {
         <div className="space-y-6">
           {theaterMode && activeLesson && (
             <VideoPlayer
+              courseId={course.id}
               lesson={activeLesson}
               autoStart={autoStartVideo}
               initialTimeSeconds={initialTimeSeconds}
@@ -691,7 +732,9 @@ export default function CoursePlayerPage() {
               }}
               onThumbnailCaptured={handleThumbnailCaptured}
               onNoteCreated={() => setNotesVersion((v) => v + 1)}
+              onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
               downloadsEnabled={downloadsEnabled}
+              markers={lessonMarkers}
             />
           )}
 
@@ -701,6 +744,7 @@ export default function CoursePlayerPage() {
                 <>
                   {!theaterMode && (
                     <VideoPlayer
+                      courseId={course.id}
                       lesson={activeLesson}
                       autoStart={autoStartVideo}
                       initialTimeSeconds={initialTimeSeconds}
@@ -721,7 +765,9 @@ export default function CoursePlayerPage() {
                       }}
                       onThumbnailCaptured={handleThumbnailCaptured}
                       onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                      onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
                       downloadsEnabled={downloadsEnabled}
+                      markers={lessonMarkers}
                     />
                   )}
 
@@ -773,6 +819,18 @@ export default function CoursePlayerPage() {
                     >
                       Minhas anotações
                     </button>
+                    <button
+                      role="tab"
+                      aria-selected={playerTab === "flashcards"}
+                      onClick={() => setPlayerTab("flashcards")}
+                      className={`min-h-[44px] shrink-0 border-b-2 px-5 text-sm font-medium transition ${
+                        playerTab === "flashcards"
+                          ? "border-[var(--p-accent)] text-white"
+                          : "border-transparent text-[var(--p-muted)] hover:text-white"
+                      }`}
+                    >
+                      Flashcards
+                    </button>
                   </div>
 
                   <div className="p-5">
@@ -792,12 +850,22 @@ export default function CoursePlayerPage() {
                       )
                     ) : playerTab === "materials" ? (
                       <MaterialsSection />
-                    ) : (
+                    ) : playerTab === "notes" ? (
                       <NotesPanel
+                        courseId={course.id}
                         lessonId={activeLesson.id}
                         getCurrentTime={() => getTimeRef.current()}
                         onSeek={(sec) => seekToRef.current(sec)}
                         refreshKey={notesVersion}
+                        onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
+                      />
+                    ) : (
+                      <FlashcardsPanel
+                        courseId={course.id}
+                        lessonId={activeLesson.id}
+                        getCurrentTime={() => getTimeRef.current()}
+                        onSeek={(sec) => seekToRef.current(sec)}
+                        refreshKey={flashcardsVersion}
                       />
                     )}
                   </div>

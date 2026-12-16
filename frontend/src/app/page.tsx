@@ -30,6 +30,7 @@ interface WeeklyStats {
   lessons_completed_week: number;
   seconds_studied_week: number;
   active_days_week: number;
+  heatmap?: Array<{ date: string; count: number }>;
 }
 
 interface SearchResponse {
@@ -341,6 +342,44 @@ export default function DashboardPage() {
                   </div>
                 );
               })()}
+            </section>
+          )}
+
+          {/* 42-day Study Consistency Heatmap */}
+          {weeklyStats?.heatmap && weeklyStats.heatmap.length > 0 && (
+            <section className="surface-card flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="shrink-0">
+                <p className="text-xs font-medium text-white">Consistência de estudos</p>
+                <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
+                  Últimos {weeklyStats.heatmap.length} dias ·{" "}
+                  {weeklyStats.heatmap.filter((d) => d.count > 0).length} dia(s) ativo(s)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1" aria-label="Mapa de consistência dos últimos 42 dias">
+                {weeklyStats.heatmap.map((day) => {
+                  const levelClass =
+                    day.count === 0
+                      ? "bg-white/[0.06]"
+                      : day.count === 1
+                        ? "bg-[var(--p-accent)]/30"
+                        : day.count <= 3
+                          ? "bg-[var(--p-accent)]/60"
+                          : "bg-[var(--p-accent)]";
+                  const [y, m, dd] = day.date.split("-");
+                  const label = `${dd}/${m}/${y}: ${
+                    day.count === 0
+                      ? "sem atividade"
+                      : `${day.count} ${day.count === 1 ? "atividade" : "atividades"}`
+                  }`;
+                  return (
+                    <span
+                      key={day.date}
+                      title={label}
+                      className={`h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${levelClass}`}
+                    />
+                  );
+                })}
+              </div>
             </section>
           )}
 
