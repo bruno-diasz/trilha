@@ -682,7 +682,7 @@ export default function AdminPage() {
               required
               value={newUserUsername}
               onChange={(e) => setNewUserUsername(e.target.value)}
-              placeholder="Usuário (ex: diasz)"
+              placeholder="Usuário (ex: ana.silva)"
               className="field-input"
             />
             <input

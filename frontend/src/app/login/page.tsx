@@ -112,7 +112,7 @@ export default function LoginPage() {
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="ex: diasz"
+              placeholder="ex: ana.silva"
               className="field-input"
             />
           </div>
