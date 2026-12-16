@@ -68,17 +68,17 @@ export default function LoginPage() {
   return (
     <div className="mx-auto flex min-h-screen max-w-[1360px] items-center justify-center px-5 py-12">
       <div data-enter className="surface-card w-full max-w-[420px] p-8">
-        <div className="mb-8 space-y-4">
-          <TrilhaLogo size={34} />
+        <div className="mb-7 space-y-3">
+          <TrilhaLogo size={32} />
 
-          <h1 className="text-[28px] leading-[1.15] text-white">
-            {needsSetup ? "Criar conta de administrador" : "Acessar biblioteca de cursos"}
+          <h1 className="text-2xl leading-tight text-white">
+            {needsSetup ? "Criar conta admin" : "Entrar"}
           </h1>
-          <p className="text-sm leading-relaxed text-[var(--p-muted)]">
-            {needsSetup
-              ? "Configure o primeiro acesso para conectar sua conta do Telegram e importar seus grupos."
-              : "Entre com sua conta privada para retomar aulas e consultar suas anotações."}
-          </p>
+          {needsSetup && (
+            <p className="text-xs text-[var(--p-muted)]">
+              Configure o primeiro acesso da plataforma.
+            </p>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -141,10 +141,10 @@ export default function LoginPage() {
 
           <button type="submit" disabled={submitting} className="btn-primary mt-2 w-full">
             {submitting
-              ? "Processando..."
+              ? "Entrando..."
               : needsSetup
-              ? "Criar conta admin"
-              : "Entrar na biblioteca"}
+              ? "Criar conta"
+              : "Entrar"}
           </button>
         </form>
       </div>
