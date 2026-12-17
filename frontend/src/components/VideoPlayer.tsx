@@ -516,6 +516,7 @@ export function VideoPlayer({
           const token = getToken();
           const res = await fetch(`${API_BASE}/api/lessons/${lesson.id}/thumbnail`, {
             method: "POST",
+            credentials: "include",
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
             body: form,
           });
@@ -643,7 +644,7 @@ export function VideoPlayer({
             <video
               ref={videoRef}
               src={streamUrl}
-              crossOrigin="anonymous"
+              crossOrigin="use-credentials"
               playsInline
               onClick={() => {
                 setShowSpeedMenu(false);

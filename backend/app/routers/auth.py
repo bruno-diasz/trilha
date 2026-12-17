@@ -1,11 +1,20 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import create_access_token, get_current_user, hash_password, require_admin, verify_password
+from app.auth import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    create_access_token,
+    get_current_user,
+    hash_password,
+    require_admin,
+    set_session_cookie,
+    verify_password,
+)
 from app.database import get_db
 from app.models import Course, Lesson, LessonProgress, User
 from app.schemas import (
@@ -29,7 +38,12 @@ async def setup_status(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/setup", response_model=TokenResponse)
-async def initial_setup(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def initial_setup(
+    body: RegisterRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
     """Creates the very first ADMIN user when the database is empty."""
     count = (await db.execute(select(func.count(User.id)))).scalar_one()
     if count > 0:
@@ -53,11 +67,17 @@ async def initial_setup(body: RegisterRequest, db: AsyncSession = Depends(get_db
     await db.refresh(user)
 
     token = create_access_token(user.id, user.role)
+    set_session_cookie(response, request, token)
     return TokenResponse(access_token=token, user=UserOut.model_validate(user))
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(
+    body: LoginRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
     result = await db.execute(select(User).where(User.username == body.username.lower().strip()))
     user = result.scalar_one_or_none()
     if not user:
@@ -111,11 +131,25 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     await db.refresh(user)
 
     token = create_access_token(user.id, user.role)
+    set_session_cookie(response, request, token)
     return TokenResponse(access_token=token, user=UserOut.model_validate(user))
 
 
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(request: Request, response: Response):
+    clear_session_cookie(response, request)
+
+
 @router.get("/me", response_model=UserOut)
-async def me(current_user: User = Depends(get_current_user)):
+async def me(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+):
+    if not request.cookies.get(SESSION_COOKIE_NAME):
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            set_session_cookie(response, request, auth_header.split(" ", 1)[1].strip())
     return UserOut.model_validate(current_user)
 
 

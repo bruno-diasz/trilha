@@ -40,20 +40,35 @@ async def _assert_downloads_enabled(db: AsyncSession) -> None:
         )
 
 
+def _is_valid_image_bytes(data: bytes) -> bool:
+    if len(data) < 12:
+        return False
+    # JPEG, PNG, WebP magic bytes
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
 @router.post("/{lesson_id}/thumbnail")
 async def upload_lesson_thumbnail(
     lesson_id: str,
     file: UploadFile = File(...),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    if lesson.thumbnail_path and current_user.role != "ADMIN":
+        return {"thumbnail_url": f"/api/media/thumbs/{lesson.thumbnail_path}"}
 
     data = await file.read()
-    if not data or len(data) > 512 * 1024:
-        raise HTTPException(status_code=400, detail="Miniatura inválida ou muito grande (máx. 512 KB)")
+    if not data or len(data) > 512 * 1024 or not _is_valid_image_bytes(data):
+        raise HTTPException(status_code=400, detail="Miniatura inválida (envie JPG, PNG ou WebP até 512 KB)")
 
     filename = f"lesson_{lesson.course_id}_{lesson.telegram_message_id}.jpg"
     dest = settings.thumbs_path / filename
@@ -69,7 +84,7 @@ async def stream_lesson(
     lesson_id: str,
     request: Request,
     download: bool = False,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     if download:
@@ -77,6 +92,8 @@ async def stream_lesson(
 
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada")
+    if lesson.is_hidden and current_user.role != "ADMIN":
         raise HTTPException(status_code=404, detail="Aula não encontrada")
 
     # 1) Serve from offline cache if available
@@ -106,6 +123,8 @@ async def stream_lesson(
 
     # 2) Stream on demand from Telegram with 1 MB LRU chunk cache
     course = (await db.execute(select(Course).where(Course.id == lesson.course_id))).scalar_one()
+    if course.is_archived and current_user.role != "ADMIN":
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
     file_size = lesson.file_size_bytes
     if file_size <= 0:
         msg = await telegram_manager.get_message_cached(db, course.telegram_chat_id, lesson.telegram_message_id)
@@ -159,19 +178,23 @@ async def download_attachment(
 
     lesson = (await db.execute(select(Lesson).where(Lesson.id == att.lesson_id))).scalar_one()
     course = (await db.execute(select(Course).where(Course.id == lesson.course_id))).scalar_one()
+    if course.is_archived and current_user.role != "ADMIN":
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
 
     msg = await telegram_manager.get_message_cached(db, course.telegram_chat_id, att.telegram_message_id)
     client = await telegram_manager.get_client(db)
+    fname = quote(att.file_name or att.title or "anexo")
+    mime_type = att.mime_type or "application/octet-stream"
+    await db.close()
 
     async def file_iter():
         async with telegram_manager.stream_semaphore:
             async for chunk in client.iter_download(msg.media, request_size=256 * 1024):
                 yield chunk
 
-    fname = quote(att.file_name or att.title or "anexo")
     return StreamingResponse(
         file_iter(),
-        media_type=att.mime_type or "application/octet-stream",
+        media_type=mime_type,
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"},
     )
 

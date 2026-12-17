@@ -53,6 +53,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loading, user, pathname, router]);
 
   const logout = useCallback(() => {
+    apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     setToken(null);
     setUser(null);
     router.replace("/login");

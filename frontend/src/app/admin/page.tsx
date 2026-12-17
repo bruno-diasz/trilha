@@ -279,6 +279,7 @@ export default function AdminPage() {
         const token = getToken();
         const coverRes = await fetch(`${API_BASE}/api/courses/${res.course_id}/cover`, {
           method: "POST",
+          credentials: "include",
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           body: form,
         });

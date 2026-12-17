@@ -24,14 +24,12 @@ export function mediaUrl(path?: string | null): string | null {
 }
 
 export function lessonStreamUrl(lessonId: string, download = false): string {
-  const token = getToken() || "";
-  const dl = download ? "&download=true" : "";
-  return `${API_BASE}/api/lessons/${lessonId}/stream?token=${encodeURIComponent(token)}${dl}`;
+  const dl = download ? "?download=true" : "";
+  return `${API_BASE}/api/lessons/${lessonId}/stream${dl}`;
 }
 
 export function attachmentDownloadUrl(attachmentId: string): string {
-  const token = getToken() || "";
-  return `${API_BASE}/api/lessons/attachments/${attachmentId}/download?token=${encodeURIComponent(token)}`;
+  return `${API_BASE}/api/lessons/attachments/${attachmentId}/download`;
 }
 
 export class ApiError extends Error {
@@ -57,6 +55,7 @@ export async function apiFetch<T>(
 
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
+    credentials: "include",
     headers,
   });
 

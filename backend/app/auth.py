@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -14,6 +14,37 @@ from app.models import User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 bearer_scheme = HTTPBearer(auto_error=False)
+SESSION_COOKIE_NAME = "trilha_session"
+
+
+def set_session_cookie(response: Response, request: Request, token: str) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        max_age=settings.access_token_expire_minutes * 60,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        path="/",
+    )
 
 
 def hash_password(password: str) -> str:
@@ -45,15 +76,15 @@ def decode_token(token: str) -> dict:
 
 
 async def get_current_user(
+    request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    token: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> User:
     """
-    Authenticates via Authorization Bearer header OR ?token= query param
-    (needed for HTML5 <video src="..."> and file download links).
+    Authenticates via Authorization Bearer header OR HttpOnly session cookie
+    (so HTML5 <video> and download links never expose JWT tokens in URLs).
     """
-    raw_token = credentials.credentials if credentials else token
+    raw_token = credentials.credentials if credentials else request.cookies.get(SESSION_COOKIE_NAME)
     if not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

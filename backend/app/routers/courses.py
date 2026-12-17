@@ -3,7 +3,7 @@ import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
@@ -564,6 +564,41 @@ async def upload_course_cover(
     return _build_course_summary(course, progress_map)
 
 
+def _validate_public_http_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Informe uma URL válida (http:// ou https://).")
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_reserved
+                or ip.is_multicast
+            ):
+                raise HTTPException(status_code=400, detail="URL não permitida.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Não foi possível resolver o endereço da imagem.")
+    return raw_url.strip()
+
+
+def _detect_image_ext(data: bytes) -> Optional[str]:
+    if len(data) < 12:
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
 @router.post("/{course_id}/cover-url", response_model=CourseSummaryOut)
 async def upload_course_cover_from_url(
     course_id: str,
@@ -581,44 +616,42 @@ async def upload_course_cover_from_url(
     if not course:
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
-    parsed = urlparse(body.url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise HTTPException(status_code=400, detail="Informe uma URL válida (http:// ou https://).")
+    target_url = _validate_public_http_url(body.url)
 
+    # Manually follow up to 3 redirects, re-validating every hop against SSRF
+    resp = None
     try:
-        infos = socket.getaddrinfo(parsed.hostname, None)
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                raise HTTPException(status_code=400, detail="URL não permitida.")
+        async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
+            for _ in range(4):
+                resp = await client.get(
+                    target_url,
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; Trilha/1.0)"},
+                )
+                if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                    target_url = _validate_public_http_url(
+                        urljoin(target_url, resp.headers["location"])
+                    )
+                    continue
+                break
     except HTTPException:
         raise
     except Exception:
-        raise HTTPException(status_code=400, detail="Não foi possível resolver o endereço da imagem.")
-
-    try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=10.0) as client:
-            resp = await client.get(
-                body.url.strip(),
-                headers={"User-Agent": "Mozilla/5.0 (compatible; Trilha/1.0)"},
-            )
-    except Exception:
         raise HTTPException(status_code=400, detail="Não foi possível baixar a imagem desta URL.")
 
-    if resp.status_code != 200:
-        raise HTTPException(status_code=400, detail=f"A URL respondeu com status {resp.status_code}.")
+    if resp is None or resp.status_code != 200:
+        code = resp.status_code if resp is not None else "erro"
+        raise HTTPException(status_code=400, detail=f"A URL respondeu com status {code}.")
 
-    content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
-    ext = ALLOWED_COVER_MIMES.get(content_type)
+    data = resp.content
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
+
+    ext = _detect_image_ext(data)
     if not ext:
         raise HTTPException(
             status_code=400,
             detail="A URL não retornou uma imagem JPG, PNG ou WebP válida.",
         )
-
-    data = resp.content
-    if not data or len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
 
     if course.cover_path and course.cover_path.startswith(f"course_{course.id}"):
         (settings.thumbs_path / course.cover_path).unlink(missing_ok=True)

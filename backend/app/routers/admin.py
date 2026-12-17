@@ -177,7 +177,8 @@ async def search_cover_images(
 async def serve_thumbnail(filename: str):
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Nome de arquivo inválido")
-    path = settings.thumbs_path / filename
-    if not path.exists():
+    thumbs_root = settings.thumbs_path.resolve()
+    path = (thumbs_root / filename).resolve()
+    if path.parent != thumbs_root or not path.exists():
         raise HTTPException(status_code=404, detail="Imagem não encontrada")
     return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
