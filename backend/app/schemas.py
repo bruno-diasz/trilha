@@ -108,6 +108,20 @@ class ImportCourseRequest(BaseModel):
     chat_id: int
     custom_title: Optional[str] = None
     description: Optional[str] = None
+    is_restricted: bool = True
+    allowed_user_ids: list[str] = []
+    target_course_id: Optional[str] = None
+    module_title: Optional[str] = None
+
+
+class YouTubeImportRequest(BaseModel):
+    playlist_url: str = Field(min_length=8, max_length=2000)
+    custom_title: Optional[str] = None
+    description: Optional[str] = None
+    is_restricted: bool = True
+    allowed_user_ids: list[str] = []
+    target_course_id: Optional[str] = None
+    module_title: Optional[str] = None
 
 
 class ImportResultResponse(BaseModel):
@@ -158,6 +172,7 @@ class LessonOut(BaseModel):
     course_id: str
     module_id: Optional[str] = None
     telegram_message_id: int
+    youtube_video_id: Optional[str] = None
     lesson_code: Optional[str] = None
     title: str
     description_caption: Optional[str] = None
@@ -187,11 +202,15 @@ class ModuleOut(BaseModel):
 
 class CourseSummaryOut(BaseModel):
     id: str
+    source_type: str = "telegram"
     telegram_chat_id: int
+    youtube_playlist_id: Optional[str] = None
     title: str
     description: Optional[str] = None
     cover_url: Optional[str] = None
     last_synced_at: Optional[datetime] = None
+    is_restricted: bool = False
+    allowed_user_ids: list[str] = []
     tags: list[TagOut] = []
     total_lessons: int = 0
     completed_lessons: int = 0
@@ -214,6 +233,8 @@ class CourseUpdateRequest(BaseModel):
     description: Optional[str] = None
     tag_ids: Optional[list[str]] = None
     is_archived: Optional[bool] = None
+    is_restricted: Optional[bool] = None
+    allowed_user_ids: Optional[list[str]] = None
 
 
 class CoursePriorityRequest(BaseModel):

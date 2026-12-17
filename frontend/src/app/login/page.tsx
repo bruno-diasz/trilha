@@ -59,14 +59,14 @@ export default function LoginPage() {
 
   if (checking) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex flex-1 items-center justify-center">
         <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--p-accent)] border-t-transparent" />
       </div>
     );
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1360px] items-center justify-center px-5 py-12">
+    <div className="mx-auto flex w-full max-w-[1360px] flex-1 items-center justify-center px-5 py-8">
       <div data-enter className="surface-card w-full max-w-[420px] p-8">
         <div className="mb-7 space-y-3">
           <TrilhaLogo size={32} />

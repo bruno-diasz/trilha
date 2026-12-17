@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user
+from app.auth import get_current_user, user_can_access_course
 from app.database import get_db
 from app.models import Course, Flashcard, Lesson, User
 from app.schemas import (
@@ -156,8 +156,14 @@ async def create_flashcard(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    course = (await db.execute(select(Course).where(Course.id == body.course_id))).scalar_one_or_none()
-    if not course:
+    course = (
+        await db.execute(
+            select(Course)
+            .options(selectinload(Course.allowed_users))
+            .where(Course.id == body.course_id)
+        )
+    ).scalar_one_or_none()
+    if not course or not user_can_access_course(course, current_user):
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
     lesson_id = body.lesson_id

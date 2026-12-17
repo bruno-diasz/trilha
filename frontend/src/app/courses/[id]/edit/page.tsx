@@ -1,12 +1,38 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Eye, EyeOff, Image as ImageIcon, Link2, Plus, Save, Trash2, Upload } from "lucide-react";
-import { API_BASE, apiFetch, CourseDetail, getToken, mediaUrl, Tag } from "@/lib/api";
+import {
+  ArrowLeft,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { API_BASE, apiFetch, CourseDetail, getToken, mediaUrl, Tag, User } from "@/lib/api";
+import {
+  AccessMode,
+  AccessSelector,
+  accessModeToPayload,
+  accessStateToMode,
+} from "@/components/AccessSelector";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useAuth } from "@/components/AuthProvider";
+
+interface LessonDraft {
+  lesson_code: string;
+  title: string;
+  module_id: string;
+  is_hidden: boolean;
+}
 
 export default function EditCoursePage() {
   const params = useParams<{ id: string }>();
@@ -15,25 +41,60 @@ export default function EditCoursePage() {
 
   const [course, setCourse] = useState<CourseDetail | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
+  const [members, setMembers] = useState<User[]>([]);
+
+  // Draft state for course fields
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [accessMode, setAccessMode] = useState<AccessMode>("private");
+  const [allowedUserIds, setAllowedUserIds] = useState<string[]>([]);
+
+  // Draft state for modules & lessons
+  const [moduleTitles, setModuleTitles] = useState<Record<string, string>>({});
+  const [lessonDrafts, setLessonDrafts] = useState<Record<string, LessonDraft>>({});
+
   const [newModuleTitle, setNewModuleTitle] = useState("");
+  const [savingAll, setSavingAll] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [coverUrlInput, setCoverUrlInput] = useState("");
 
-  const loadData = useCallback(async () => {
-    const [c, tags] = await Promise.all([
-      apiFetch<CourseDetail>(`/api/courses/${params.id}?include_hidden=true`),
-      apiFetch<Tag[]>("/api/courses/tags"),
-    ]);
-    setCourse(c);
-    setAllTags(tags);
+  const syncDraftsFromCourse = useCallback((c: CourseDetail) => {
     setTitle(c.title);
     setDescription(c.description || "");
     setSelectedTagIds(c.tags.map((t) => t.id));
-  }, [params.id]);
+    setAccessMode(accessStateToMode(c.is_restricted, c.allowed_user_ids));
+    setAllowedUserIds(c.allowed_user_ids || []);
+
+    const modMap: Record<string, string> = {};
+    const lesMap: Record<string, LessonDraft> = {};
+    for (const mod of c.modules) {
+      modMap[mod.id] = mod.title;
+      for (const l of mod.lessons) {
+        lesMap[l.id] = {
+          lesson_code: l.lesson_code || "",
+          title: l.title,
+          module_id: l.module_id || mod.id,
+          is_hidden: l.is_hidden,
+        };
+      }
+    }
+    setModuleTitles(modMap);
+    setLessonDrafts(lesMap);
+  }, []);
+
+  const loadData = useCallback(async () => {
+    const [c, tags, users] = await Promise.all([
+      apiFetch<CourseDetail>(`/api/courses/${params.id}?include_hidden=true`),
+      apiFetch<Tag[]>("/api/courses/tags"),
+      apiFetch<User[]>("/api/auth/users"),
+    ]);
+    setCourse(c);
+    setAllTags(tags);
+    setMembers(users.filter((u) => u.role !== "ADMIN"));
+    syncDraftsFromCourse(c);
+  }, [params.id, syncDraftsFromCourse]);
 
   useEffect(() => {
     if (user?.role === "ADMIN") {
@@ -41,18 +102,142 @@ export default function EditCoursePage() {
     }
   }, [user, loadData]);
 
-  async function handleSaveCourse(e: React.FormEvent) {
-    e.preventDefault();
-    await apiFetch(`/api/courses/${params.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        title,
-        description,
-        tag_ids: selectedTagIds,
-      }),
-    });
-    setStatusMsg("Alterações salvas.");
-    setTimeout(() => setStatusMsg(null), 2500);
+  // Compute exact diff against persisted course
+  const diff = useMemo(() => {
+    if (!course) {
+      return {
+        courseChanged: false,
+        changedModules: [] as Array<{ id: string; title: string }>,
+        changedLessons: [] as Array<{ id: string; patch: Partial<LessonDraft> }>,
+        totalChanges: 0,
+      };
+    }
+
+    const origTags = [...course.tags.map((t) => t.id)].sort().join(",");
+    const currTags = [...selectedTagIds].sort().join(",");
+    const origMode = accessStateToMode(course.is_restricted, course.allowed_user_ids);
+    const origAllowed = [...(course.allowed_user_ids || [])].sort().join(",");
+    const currAllowed = [...(accessMode === "selected" ? allowedUserIds : [])].sort().join(",");
+
+    const courseChanged =
+      title.trim() !== course.title ||
+      description !== (course.description || "") ||
+      origTags !== currTags ||
+      origMode !== accessMode ||
+      (accessMode === "selected" && origAllowed !== currAllowed);
+
+    const changedModules: Array<{ id: string; title: string }> = [];
+    const changedLessons: Array<{ id: string; patch: Partial<LessonDraft> }> = [];
+
+    for (const mod of course.modules) {
+      const draftModTitle = (moduleTitles[mod.id] ?? mod.title).trim();
+      if (draftModTitle && draftModTitle !== mod.title) {
+        changedModules.push({ id: mod.id, title: draftModTitle });
+      }
+      for (const l of mod.lessons) {
+        const d = lessonDrafts[l.id];
+        if (!d) continue;
+        const patch: Partial<LessonDraft> = {};
+        if (d.lesson_code !== (l.lesson_code || "")) patch.lesson_code = d.lesson_code;
+        if (d.title.trim() && d.title.trim() !== l.title) patch.title = d.title.trim();
+        if (d.module_id !== (l.module_id || mod.id)) patch.module_id = d.module_id;
+        if (d.is_hidden !== l.is_hidden) patch.is_hidden = d.is_hidden;
+        if (Object.keys(patch).length > 0) {
+          changedLessons.push({ id: l.id, patch });
+        }
+      }
+    }
+
+    const totalChanges =
+      (courseChanged ? 1 : 0) + changedModules.length + changedLessons.length;
+
+    return { courseChanged, changedModules, changedLessons, totalChanges };
+  }, [
+    course,
+    title,
+    description,
+    selectedTagIds,
+    accessMode,
+    allowedUserIds,
+    moduleTitles,
+    lessonDrafts,
+  ]);
+
+  useEffect(() => {
+    if (diff.totalChanges === 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [diff.totalChanges]);
+
+  function handleBack() {
+    if (diff.totalChanges > 0) {
+      if (!confirm("Você tem alterações não salvas. Deseja sair e descartar essas alterações?")) {
+        return;
+      }
+    }
+    router.back();
+  }
+
+  function handleDiscardAll() {
+    if (!course) return;
+    syncDraftsFromCourse(course);
+    setStatusMsg("Alterações descartadas.");
+    setTimeout(() => setStatusMsg(null), 2000);
+  }
+
+  async function handleSaveAll(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!course || diff.totalChanges === 0) return;
+    setSavingAll(true);
+    setStatusMsg(null);
+    try {
+      const tasks: Promise<unknown>[] = [];
+
+      if (diff.courseChanged) {
+        tasks.push(
+          apiFetch(`/api/courses/${params.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              title: title.trim() || course.title,
+              description,
+              tag_ids: selectedTagIds,
+              ...accessModeToPayload(accessMode, allowedUserIds),
+            }),
+          })
+        );
+      }
+
+      for (const m of diff.changedModules) {
+        tasks.push(
+          apiFetch(`/api/courses/modules/${m.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ title: m.title }),
+          })
+        );
+      }
+
+      for (const l of diff.changedLessons) {
+        tasks.push(
+          apiFetch(`/api/lessons/${l.id}`, {
+            method: "PATCH",
+            body: JSON.stringify(l.patch),
+          })
+        );
+      }
+
+      await Promise.all(tasks);
+      await loadData();
+      setStatusMsg("Todas as alterações foram salvas.");
+      setTimeout(() => setStatusMsg(null), 2500);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Erro ao salvar alterações.");
+    } finally {
+      setSavingAll(false);
+    }
   }
 
   async function handleAddModule(e: React.FormEvent) {
@@ -66,24 +251,12 @@ export default function EditCoursePage() {
     await loadData();
   }
 
-  async function handleRenameModule(moduleId: string, newTitle: string) {
-    if (!newTitle.trim()) return;
-    await apiFetch(`/api/courses/modules/${moduleId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ title: newTitle.trim() }),
+  function updateLessonDraft(lessonId: string, patch: Partial<LessonDraft>) {
+    setLessonDrafts((prev) => {
+      const current = prev[lessonId];
+      if (!current) return prev;
+      return { ...prev, [lessonId]: { ...current, ...patch } };
     });
-    await loadData();
-  }
-
-  async function handleUpdateLesson(
-    lessonId: string,
-    patch: { title?: string; lesson_code?: string; module_id?: string; is_hidden?: boolean }
-  ) {
-    await apiFetch(`/api/lessons/${lessonId}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
-    await loadData();
   }
 
   async function handleCoverUrlApply() {
@@ -106,7 +279,7 @@ export default function EditCoursePage() {
   }
 
   async function handleDeleteCourse() {
-    if (!confirm("Excluir este curso da plataforma? O grupo original no Telegram não será alterado.")) {
+    if (!confirm("Excluir este curso da plataforma? O grupo ou playlist original não será alterado.")) {
       return;
     }
     await apiFetch(`/api/courses/${params.id}`, { method: "DELETE" });
@@ -124,6 +297,7 @@ export default function EditCoursePage() {
       const token = getToken();
       const res = await fetch(`${API_BASE}/api/courses/${params.id}/cover`, {
         method: "POST",
+        credentials: "include",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: formData,
       });
@@ -155,25 +329,42 @@ export default function EditCoursePage() {
   }
 
   return (
-    <div className="mx-auto max-w-[1040px] space-y-8 px-5 py-8 sm:px-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--p-border)] pb-5">
-        <div className="flex items-center gap-3">
-          <Link href={`/courses/${course.id}`} className="btn-secondary !min-h-[36px] text-xs">
+    <div className="mx-auto max-w-[1040px] space-y-8 px-5 py-8 pb-24 sm:px-8">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--p-border)] pb-5">
+        <div className="min-w-0 space-y-1.5">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1.5 text-xs text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+          >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Voltar ao player
-          </Link>
-          <h1 className="text-xl font-medium text-white">Editar curso</h1>
+            Voltar
+          </button>
+          <h1 className="text-xl font-medium text-white sm:text-2xl">Editar curso</h1>
         </div>
-        <button
-          onClick={handleDeleteCourse}
-          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border border-red-400/30 bg-red-500/10 px-3 text-xs font-medium text-red-300 transition hover:bg-red-500/20"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          Excluir curso
-        </button>
+        <div className="flex items-center gap-2">
+          <Link href={`/courses/${course.id}`} className="btn-secondary !min-h-[36px] text-xs">
+            <ExternalLink className="h-3.5 w-3.5" />
+            Abrir curso
+          </Link>
+          <button
+            type="button"
+            onClick={handleDeleteCourse}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border border-red-400/30 bg-red-500/10 px-3 text-xs font-medium text-red-300 transition hover:bg-red-500/20 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Excluir curso
+          </button>
+        </div>
       </div>
 
-      <form onSubmit={handleSaveCourse} className="surface-card space-y-5 p-6">
+      {statusMsg && (
+        <p className="rounded-[8px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-4 py-2.5 text-xs text-[var(--p-accent)]">
+          {statusMsg}
+        </p>
+      )}
+
+      <form onSubmit={handleSaveAll} className="surface-card space-y-5 p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] sm:w-56 shrink-0">
             {mediaUrl(course.cover_url) ? (
@@ -273,7 +464,7 @@ export default function EditCoursePage() {
                         active ? prev.filter((id) => id !== t.id) : [...prev, t.id]
                       )
                     }
-                    className={`min-h-[32px] rounded-[6px] border px-3 text-xs font-medium transition ${
+                    className={`min-h-[32px] rounded-[6px] border px-3 text-xs font-medium transition cursor-pointer ${
                       active
                         ? "border-[var(--p-accent)] bg-[var(--p-accent)]/15 text-[var(--p-accent)]"
                         : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
@@ -287,12 +478,24 @@ export default function EditCoursePage() {
           </div>
         )}
 
-        <div className="flex items-center justify-between pt-2">
-          <span className="text-xs text-[var(--p-accent)]">{statusMsg || ""}</span>
-          <button type="submit" className="btn-primary !min-h-[38px] text-xs">
-            <Save className="h-3.5 w-3.5" />
-            Salvar alterações
-          </button>
+        <div className="space-y-3 rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)]/60 p-4">
+          <div>
+            <span className="block text-xs font-medium text-white">Controle de acesso</span>
+            <span className="text-xs text-[var(--p-muted)]">
+              Administradores sempre têm acesso a todos os cursos.
+            </span>
+          </div>
+          <AccessSelector
+            mode={accessMode}
+            onModeChange={setAccessMode}
+            selectedUserIds={allowedUserIds}
+            onToggleUser={(id) =>
+              setAllowedUserIds((prev) =>
+                prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+              )
+            }
+            members={members}
+          />
         </div>
       </form>
 
@@ -317,71 +520,124 @@ export default function EditCoursePage() {
               <input
                 type="text"
                 aria-label="Nome do módulo"
-                defaultValue={mod.title}
-                onBlur={(e) => {
-                  if (e.target.value !== mod.title) handleRenameModule(mod.id, e.target.value);
-                }}
+                value={moduleTitles[mod.id] ?? mod.title}
+                onChange={(e) =>
+                  setModuleTitles((prev) => ({ ...prev, [mod.id]: e.target.value }))
+                }
                 className="w-full max-w-md rounded-[6px] border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-white hover:border-[var(--p-border)] focus:border-[var(--p-accent)] focus:bg-[var(--p-bg)] focus:outline-none"
               />
               <span className="font-mono-num text-xs text-[var(--p-muted)]">{mod.lessons.length} aulas</span>
             </div>
 
             <div className="divide-y divide-white/[0.06]">
-              {mod.lessons.map((lesson) => (
-                <div
-                  key={lesson.id}
-                  className={`flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs ${
-                    lesson.is_hidden ? "opacity-40" : ""
-                  }`}
-                >
-                  <input
-                    type="text"
-                    aria-label="Código da aula"
-                    defaultValue={lesson.lesson_code || ""}
-                    placeholder="#01"
-                    onBlur={(e) => {
-                      if (e.target.value !== (lesson.lesson_code || "")) {
-                        handleUpdateLesson(lesson.id, { lesson_code: e.target.value });
-                      }
-                    }}
-                    className="font-mono-num w-20 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2.5 py-1.5 text-[var(--p-accent)] outline-none focus:border-[var(--p-accent)]"
-                  />
-                  <input
-                    type="text"
-                    aria-label="Título da aula"
-                    defaultValue={lesson.title}
-                    onBlur={(e) => {
-                      if (e.target.value !== lesson.title) {
-                        handleUpdateLesson(lesson.id, { title: e.target.value });
-                      }
-                    }}
-                    className="min-w-[200px] flex-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3 py-1.5 text-white outline-none focus:border-[var(--p-accent)]"
-                  />
-                  <select
-                    aria-label="Módulo da aula"
-                    value={lesson.module_id || ""}
-                    onChange={(e) => handleUpdateLesson(lesson.id, { module_id: e.target.value })}
-                    className="rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2.5 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)]"
+              {mod.lessons.map((lesson) => {
+                const draft = lessonDrafts[lesson.id] || {
+                  lesson_code: lesson.lesson_code || "",
+                  title: lesson.title,
+                  module_id: lesson.module_id || mod.id,
+                  is_hidden: lesson.is_hidden,
+                };
+                return (
+                  <div
+                    key={lesson.id}
+                    className={`flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs ${
+                      draft.is_hidden ? "opacity-40" : ""
+                    }`}
                   >
-                    {course.modules.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.title}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() => handleUpdateLesson(lesson.id, { is_hidden: !lesson.is_hidden })}
-                    aria-label={lesson.is_hidden ? "Exibir aula" : "Ocultar aula"}
-                    className="btn-secondary !min-h-[34px] !px-2.5"
-                  >
-                    {lesson.is_hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              ))}
+                    <input
+                      type="text"
+                      aria-label="Código da aula"
+                      value={draft.lesson_code}
+                      placeholder="#01"
+                      onChange={(e) =>
+                        updateLessonDraft(lesson.id, { lesson_code: e.target.value })
+                      }
+                      className="font-mono-num w-20 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2.5 py-1.5 text-[var(--p-accent)] outline-none focus:border-[var(--p-accent)]"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Título da aula"
+                      value={draft.title}
+                      onChange={(e) => updateLessonDraft(lesson.id, { title: e.target.value })}
+                      className="min-w-[200px] flex-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3 py-1.5 text-white outline-none focus:border-[var(--p-accent)]"
+                    />
+                    <select
+                      aria-label="Módulo da aula"
+                      value={draft.module_id}
+                      onChange={(e) =>
+                        updateLessonDraft(lesson.id, { module_id: e.target.value })
+                      }
+                      className="rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2.5 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)]"
+                    >
+                      {course.modules.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {moduleTitles[m.id] ?? m.title}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateLessonDraft(lesson.id, { is_hidden: !draft.is_hidden })
+                      }
+                      aria-label={draft.is_hidden ? "Exibir aula" : "Ocultar aula"}
+                      title={draft.is_hidden ? "Exibir aula" : "Ocultar aula"}
+                      className="btn-secondary !min-h-[34px] !px-2.5 cursor-pointer"
+                    >
+                      {draft.is_hidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         ))}
       </div>
+
+      {/* Sticky save/discard bar when there are unsaved changes */}
+      {diff.totalChanges > 0 && (
+        <div className="fixed inset-x-0 bottom-4 z-40 mx-auto max-w-[1040px] px-5 sm:px-8">
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 border-[var(--p-accent)]/40 bg-[#141414]/95 px-5 py-3.5 shadow-2xl backdrop-blur-md">
+            <div className="flex items-center gap-2.5">
+              <span className="h-2 w-2 rounded-full bg-[var(--p-accent)]" />
+              <p className="text-xs font-medium text-white">
+                {diff.totalChanges === 1
+                  ? "1 alteração não salva"
+                  : `${diff.totalChanges} alterações não salvas`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDiscardAll}
+                disabled={savingAll}
+                className="btn-secondary !min-h-[36px] text-xs cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Desfazer
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveAll()}
+                disabled={savingAll}
+                className="btn-primary !min-h-[36px] text-xs cursor-pointer"
+              >
+                {savingAll ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Salvando...
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-3.5 w-3.5" />
+                    Salvar alterações
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

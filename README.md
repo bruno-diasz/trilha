@@ -68,3 +68,9 @@ pytest
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 3. Recomenda-se colocar um proxy reverso com HTTPS (Caddy, Nginx ou Traefik) na frente das portas `3000` e `8000`.
+
+## Autoria e Licença
+
+Desenvolvido por **[Bruno Dias](https://github.com/bruno-diasz/trilha)**.
+
+Distribuído sob a licença **Apache 2.0** — veja [LICENSE](LICENSE) e [NOTICE](NOTICE). Obras derivadas devem manter a atribuição original de autoria.

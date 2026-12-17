@@ -885,8 +885,8 @@ export function VideoPlayer({
                       <RotateCw className="h-3.5 w-3.5" />
                     </button>
 
-                    {/* Retractable Volume (expands smoothly on hover/focus) */}
-                    <div className="group/vol flex items-center">
+                    {/* Volume (always visible with percentage) */}
+                    <div className="flex items-center gap-1.5 pl-0.5">
                       <button
                         type="button"
                         onClick={toggleMute}
@@ -896,28 +896,26 @@ export function VideoPlayer({
                       >
                         <VolumeIcon className="h-4 w-4" />
                       </button>
-                      <div className="hidden w-0 overflow-hidden opacity-0 transition-all duration-200 group-hover/vol:ml-1 group-hover/vol:w-28 group-hover/vol:opacity-100 group-focus-within/vol:ml-1 group-focus-within/vol:w-28 group-focus-within/vol:opacity-100 sm:flex sm:items-center sm:gap-2">
-                        <input
-                          type="range"
-                          aria-label="Volume"
-                          min={0}
-                          max={1}
-                          step={0.05}
-                          value={isMuted ? 0 : volume}
-                          onChange={(e) => {
-                            const next = Number(e.target.value);
-                            setVolume(next);
-                            if (next > 0) {
-                              lastNonZeroVolumeRef.current = next;
-                              if (isMuted) setIsMuted(false);
-                            }
-                          }}
-                          className="h-1 w-16 shrink-0 cursor-pointer accent-[var(--p-accent)]"
-                        />
-                        <span className="font-mono-num w-8 text-[10px] text-white/75">
-                          {Math.round((isMuted ? 0 : volume) * 100)}%
-                        </span>
-                      </div>
+                      <input
+                        type="range"
+                        aria-label="Volume"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => {
+                          const next = Number(e.target.value);
+                          setVolume(next);
+                          if (next > 0) {
+                            lastNonZeroVolumeRef.current = next;
+                            if (isMuted) setIsMuted(false);
+                          }
+                        }}
+                        className="hidden h-1 w-16 shrink-0 cursor-pointer accent-[var(--p-accent)] sm:block"
+                      />
+                      <span className="font-mono-num hidden w-8 text-[10px] text-white/75 sm:inline">
+                        {Math.round((isMuted ? 0 : volume) * 100)}%
+                      </span>
                     </div>
 
                     <span className="font-mono-num ml-1.5 text-[11px] text-white/85">

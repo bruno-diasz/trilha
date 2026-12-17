@@ -64,6 +64,30 @@ def _run_migrations(sync_conn) -> None:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"))
         if "failed_login_attempts" not in cols:
             sync_conn.execute(text("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"))
+    if inspector.has_table("courses"):
+        cols = {c["name"] for c in inspector.get_columns("courses")}
+        if "source_type" not in cols:
+            sync_conn.execute(text("ALTER TABLE courses ADD COLUMN source_type VARCHAR(20) NOT NULL DEFAULT 'telegram'"))
+        if "youtube_playlist_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE courses ADD COLUMN youtube_playlist_id VARCHAR(128)"))
+        if "is_restricted" not in cols:
+            sync_conn.execute(text("ALTER TABLE courses ADD COLUMN is_restricted BOOLEAN NOT NULL DEFAULT FALSE"))
+    if inspector.has_table("modules"):
+        cols = {c["name"] for c in inspector.get_columns("modules")}
+        if "telegram_chat_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE modules ADD COLUMN telegram_chat_id BIGINT"))
+        if "last_synced_message_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE modules ADD COLUMN last_synced_message_id BIGINT NOT NULL DEFAULT 0"))
+        if "youtube_playlist_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE modules ADD COLUMN youtube_playlist_id VARCHAR(128)"))
+    if inspector.has_table("lessons"):
+        cols = {c["name"] for c in inspector.get_columns("lessons")}
+        if "youtube_video_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE lessons ADD COLUMN youtube_video_id VARCHAR(32)"))
+        if "source_chat_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE lessons ADD COLUMN source_chat_id BIGINT"))
+        if "source_message_id" not in cols:
+            sync_conn.execute(text("ALTER TABLE lessons ADD COLUMN source_message_id BIGINT"))
 
 
 async def init_db() -> None:

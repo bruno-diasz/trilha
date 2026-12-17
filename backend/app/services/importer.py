@@ -10,7 +10,7 @@ from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.models import Course, Lesson, LessonAttachment, Module
+from app.models import Course, Lesson, LessonAttachment, Module, User
 
 _bg_thumb_tasks: set[asyncio.Task] = set()
 
@@ -109,11 +109,21 @@ def _extract_raw_message(tg_msg) -> RawTelegramMessage:
     )
 
 
+def _scoped_tg_msg_id(chat_id: int, raw_msg_id: int, is_secondary: bool) -> int:
+    if not is_secondary:
+        return raw_msg_id
+    return -((abs(chat_id) % 1_000_000_000) * 10_000_000 + raw_msg_id)
+
+
 async def import_or_sync_course(
     db: AsyncSession,
     chat_id: int,
     custom_title: Optional[str] = None,
     description: Optional[str] = None,
+    is_restricted: bool = True,
+    allowed_user_ids: Optional[list[str]] = None,
+    target_course_id: Optional[str] = None,
+    module_title: Optional[str] = None,
 ) -> dict:
     client = await telegram_manager.get_client(db)
     if not await client.is_user_authorized():
@@ -122,29 +132,73 @@ async def import_or_sync_course(
     entity = await client.get_entity(chat_id)
     chat_title = clean_text(custom_title or getattr(entity, "title", None) or f"Curso {chat_id}")
 
-    result = await db.execute(select(Course).where(Course.telegram_chat_id == chat_id))
-    course = result.scalar_one_or_none()
-    is_new_course = course is None
+    linked_module: Optional[Module] = None
+    is_secondary = False
 
-    if course is None:
-        course = Course(
-            telegram_chat_id=chat_id,
-            title=chat_title,
-            description=description,
-            last_synced_message_id=0,
-        )
-        db.add(course)
-        await db.flush()
+    if target_course_id:
+        course = (
+            await db.execute(select(Course).where(Course.id == target_course_id))
+        ).scalar_one_or_none()
+        if course is None:
+            raise ValueError("Curso de destino não encontrado.")
+        is_new_course = False
+        is_secondary = course.telegram_chat_id != chat_id
+        linked_module = (
+            await db.execute(
+                select(Module).where(
+                    Module.course_id == course.id,
+                    Module.telegram_chat_id == chat_id,
+                )
+            )
+        ).scalar_one_or_none()
+    else:
+        result = await db.execute(select(Course).where(Course.telegram_chat_id == chat_id))
+        course = result.scalar_one_or_none()
+        is_new_course = course is None
 
-        try:
-            cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
-            downloaded = await client.download_profile_photo(entity, file=str(cover_file))
-            if downloaded:
-                course.cover_path = Path(downloaded).name
-        except Exception:
-            pass
+        if course is None:
+            # Also check if this chat_id was already linked as a module of another course
+            existing_linked = (
+                await db.execute(select(Module).where(Module.telegram_chat_id == chat_id))
+            ).scalar_one_or_none()
+            if existing_linked is not None:
+                course = (
+                    await db.execute(select(Course).where(Course.id == existing_linked.course_id))
+                ).scalar_one_or_none()
+                if course is not None:
+                    is_new_course = False
+                    is_secondary = course.telegram_chat_id != chat_id
+                    linked_module = existing_linked
 
-    min_id = course.last_synced_message_id or 0
+        if course is None:
+            allowed_users: list[User] = []
+            if is_restricted and allowed_user_ids:
+                users_res = await db.execute(select(User).where(User.id.in_(allowed_user_ids)))
+                allowed_users = list(users_res.scalars().all())
+            course = Course(
+                telegram_chat_id=chat_id,
+                title=chat_title,
+                description=description,
+                is_restricted=is_restricted,
+                allowed_users=allowed_users,
+                last_synced_message_id=0,
+            )
+            db.add(course)
+            await db.flush()
+
+            try:
+                cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
+                downloaded = await client.download_profile_photo(entity, file=str(cover_file))
+                if downloaded:
+                    course.cover_path = Path(downloaded).name
+            except Exception:
+                pass
+
+    min_id = (
+        (linked_module.last_synced_message_id or 0)
+        if linked_module is not None
+        else (0 if target_course_id else (course.last_synced_message_id or 0))
+    )
     raw_messages: list[RawTelegramMessage] = []
     tg_msg_map: dict[int, object] = {}
     first_photo_msg = None
@@ -190,69 +244,134 @@ async def import_or_sync_course(
 
     pending_thumbs: list[tuple[str, int, object]] = []
 
-    for p_mod in parsed_modules:
-        new_lessons = [l for l in p_mod.lessons if l.telegram_message_id not in existing_msg_ids]
-        if not new_lessons:
-            continue
-
-        target_module: Optional[Module] = None
-        if not is_new_course and p_mod.source_message_id is None and existing_modules:
-            target_module = existing_modules[-1]
-        else:
-            target_module = Module(
+    if target_course_id or linked_module is not None:
+        if linked_module is None:
+            linked_module = Module(
                 id=str(uuid.uuid4()),
                 course_id=course.id,
-                title=p_mod.title,
+                title=clean_text(module_title or chat_title),
                 sort_order=next_module_order,
-                source_message_id=p_mod.source_message_id,
+                telegram_chat_id=chat_id,
+                last_synced_message_id=0,
             )
-            db.add(target_module)
-            existing_modules.append(target_module)
+            db.add(linked_module)
+            existing_modules.append(linked_module)
             next_module_order += 1
             modules_created += 1
 
-        for p_lesson in new_lessons:
-            lesson_id = str(uuid.uuid4())
-            tg_msg = tg_msg_map.get(p_lesson.telegram_message_id)
-            if tg_msg is not None:
-                doc = getattr(tg_msg, "document", None)
-                if getattr(doc, "thumbs", None):
-                    pending_thumbs.append((lesson_id, p_lesson.telegram_message_id, tg_msg))
+        for p_mod in parsed_modules:
+            for p_lesson in p_mod.lessons:
+                scoped_id = _scoped_tg_msg_id(chat_id, p_lesson.telegram_message_id, is_secondary)
+                if scoped_id in existing_msg_ids:
+                    continue
+                lesson_id = str(uuid.uuid4())
+                tg_msg = tg_msg_map.get(p_lesson.telegram_message_id)
+                if tg_msg is not None:
+                    doc = getattr(tg_msg, "document", None)
+                    if getattr(doc, "thumbs", None):
+                        pending_thumbs.append((lesson_id, abs(scoped_id), tg_msg))
 
-            lesson = Lesson(
-                id=lesson_id,
-                course_id=course.id,
-                module_id=target_module.id,
-                telegram_message_id=p_lesson.telegram_message_id,
-                lesson_code=p_lesson.lesson_code,
-                title=p_lesson.title,
-                description_caption=p_lesson.description_caption,
-                duration_seconds=p_lesson.duration_seconds,
-                file_size_bytes=p_lesson.file_size_bytes,
-                mime_type=p_lesson.mime_type,
-                file_name=p_lesson.file_name,
-                thumbnail_path=None,
-                sort_order=next_lesson_order,
-            )
-            db.add(lesson)
-            existing_msg_ids.add(p_lesson.telegram_message_id)
-            next_lesson_order += 1
-            lessons_added += 1
-
-            for p_att in p_lesson.attachments:
-                att = LessonAttachment(
-                    lesson_id=lesson_id,
-                    telegram_message_id=p_att.telegram_message_id,
-                    title=p_att.title,
-                    file_name=p_att.file_name,
-                    mime_type=p_att.mime_type,
-                    file_size_bytes=p_att.file_size_bytes,
-                    external_url=p_att.external_url,
+                lesson = Lesson(
+                    id=lesson_id,
+                    course_id=course.id,
+                    module_id=linked_module.id,
+                    telegram_message_id=scoped_id,
+                    source_chat_id=chat_id if is_secondary else None,
+                    source_message_id=p_lesson.telegram_message_id if is_secondary else None,
+                    lesson_code=p_lesson.lesson_code,
+                    title=p_lesson.title,
+                    description_caption=p_lesson.description_caption,
+                    duration_seconds=p_lesson.duration_seconds,
+                    file_size_bytes=p_lesson.file_size_bytes,
+                    mime_type=p_lesson.mime_type,
+                    file_name=p_lesson.file_name,
+                    thumbnail_path=None,
+                    sort_order=next_lesson_order,
                 )
-                db.add(att)
-                attachments_added += 1
+                db.add(lesson)
+                existing_msg_ids.add(scoped_id)
+                next_lesson_order += 1
+                lessons_added += 1
 
-    course.last_synced_message_id = max_seen_id
+                for p_att in p_lesson.attachments:
+                    att = LessonAttachment(
+                        lesson_id=lesson_id,
+                        telegram_message_id=p_att.telegram_message_id,
+                        title=p_att.title,
+                        file_name=p_att.file_name,
+                        mime_type=p_att.mime_type,
+                        file_size_bytes=p_att.file_size_bytes,
+                        external_url=p_att.external_url,
+                    )
+                    db.add(att)
+                    attachments_added += 1
+
+        linked_module.last_synced_message_id = max_seen_id
+    else:
+        for p_mod in parsed_modules:
+            new_lessons = [l for l in p_mod.lessons if l.telegram_message_id not in existing_msg_ids]
+            if not new_lessons:
+                continue
+
+            target_module: Optional[Module] = None
+            if not is_new_course and p_mod.source_message_id is None and existing_modules:
+                target_module = existing_modules[-1]
+            else:
+                target_module = Module(
+                    id=str(uuid.uuid4()),
+                    course_id=course.id,
+                    title=p_mod.title,
+                    sort_order=next_module_order,
+                    source_message_id=p_mod.source_message_id,
+                )
+                db.add(target_module)
+                existing_modules.append(target_module)
+                next_module_order += 1
+                modules_created += 1
+
+            for p_lesson in new_lessons:
+                lesson_id = str(uuid.uuid4())
+                tg_msg = tg_msg_map.get(p_lesson.telegram_message_id)
+                if tg_msg is not None:
+                    doc = getattr(tg_msg, "document", None)
+                    if getattr(doc, "thumbs", None):
+                        pending_thumbs.append((lesson_id, p_lesson.telegram_message_id, tg_msg))
+
+                lesson = Lesson(
+                    id=lesson_id,
+                    course_id=course.id,
+                    module_id=target_module.id,
+                    telegram_message_id=p_lesson.telegram_message_id,
+                    lesson_code=p_lesson.lesson_code,
+                    title=p_lesson.title,
+                    description_caption=p_lesson.description_caption,
+                    duration_seconds=p_lesson.duration_seconds,
+                    file_size_bytes=p_lesson.file_size_bytes,
+                    mime_type=p_lesson.mime_type,
+                    file_name=p_lesson.file_name,
+                    thumbnail_path=None,
+                    sort_order=next_lesson_order,
+                )
+                db.add(lesson)
+                existing_msg_ids.add(p_lesson.telegram_message_id)
+                next_lesson_order += 1
+                lessons_added += 1
+
+                for p_att in p_lesson.attachments:
+                    att = LessonAttachment(
+                        lesson_id=lesson_id,
+                        telegram_message_id=p_att.telegram_message_id,
+                        title=p_att.title,
+                        file_name=p_att.file_name,
+                        mime_type=p_att.mime_type,
+                        file_size_bytes=p_att.file_size_bytes,
+                        external_url=p_att.external_url,
+                    )
+                    db.add(att)
+                    attachments_added += 1
+
+        course.last_synced_message_id = max_seen_id
+
     course.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
 

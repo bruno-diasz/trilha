@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { AuthProvider } from "@/components/AuthProvider";
+import { Footer } from "@/components/Footer";
 import { Navbar } from "@/components/Navbar";
 
 export const metadata: Metadata = {
@@ -27,13 +28,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
         />
       </head>
-      <body className="min-h-screen bg-[var(--p-bg)] text-[var(--p-ink)] antialiased">
+      <body className="flex min-h-screen flex-col bg-[var(--p-bg)] text-[var(--p-ink)] antialiased">
         <a href="#main-content" className="skip-link">
           Pular para o conteúdo
         </a>
         <AuthProvider>
           <Navbar />
-          <main id="main-content">{children}</main>
+          <main id="main-content" className="flex flex-1 flex-col">
+            {children}
+          </main>
+          <Footer />
         </AuthProvider>
       </body>
     </html>

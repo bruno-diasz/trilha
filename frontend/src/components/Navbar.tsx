@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Check, KeyRound, Loader2, LogOut, User as UserIcon, X } from "lucide-react";
+import { Check, ChevronDown, KeyRound, Loader2, LogOut, ShieldCheck, User as UserIcon, X } from "lucide-react";
 import { apiFetch, ApiError, FlashcardStats } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { PomodoroTimer } from "@/components/PomodoroTimer";
@@ -14,6 +14,8 @@ export function Navbar() {
   const pathname = usePathname();
 
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -33,6 +35,24 @@ export function Navbar() {
     window.addEventListener("trilha-flashcards-changed", refreshDue);
     return () => window.removeEventListener("trilha-flashcards-changed", refreshDue);
   }, [user, pathname]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function handleOutside(e: MouseEvent) {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setAccountMenuOpen(false);
+    }
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKey);
+    };
+  }, [accountMenuOpen]);
 
   if (!user || pathname === "/login") return null;
 
@@ -133,44 +153,90 @@ export function Navbar() {
                   </span>
                 )}
               </Link>
-              {user.role === "ADMIN" && (
-                <Link
-                  href="/admin"
-                  className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${
-                    pathname.startsWith("/admin")
-                      ? "bg-[var(--p-surface)] text-white"
-                      : "text-[var(--p-muted)] hover:text-white"
-                  }`}
-                >
-                  Configurações
-                </Link>
-              )}
             </nav>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <PomodoroTimer />
 
-            <button
-              type="button"
-              onClick={openModal}
-              title="Perfil e alterar senha"
-              className="inline-flex min-h-[36px] items-center gap-2 rounded-[8px] border border-transparent px-2.5 text-xs text-white/85 transition hover:border-[var(--p-border)] hover:bg-[var(--p-surface)] hover:text-white cursor-pointer"
-            >
-              <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-accent)]">
-                <UserIcon className="h-3.5 w-3.5" />
-              </span>
-              <span className="hidden max-w-[140px] truncate md:inline">{user.name}</span>
-            </button>
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((o) => !o)}
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                className={`inline-flex min-h-[36px] items-center gap-2 rounded-[8px] border px-2.5 text-xs transition cursor-pointer ${
+                  accountMenuOpen
+                    ? "border-[var(--p-border)] bg-[var(--p-surface)] text-white"
+                    : "border-transparent text-white/85 hover:border-[var(--p-border)] hover:bg-[var(--p-surface)] hover:text-white"
+                }`}
+              >
+                <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-accent)]">
+                  <UserIcon className="h-3.5 w-3.5" />
+                </span>
+                <span className="hidden max-w-[140px] truncate md:inline">{user.name}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[var(--p-muted)] transition-transform ${
+                    accountMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            <button
-              onClick={logout}
-              aria-label="Sair da conta"
-              className="btn-secondary !min-h-[36px] !px-2.5 text-xs sm:!px-3"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sair</span>
-            </button>
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  className="surface-card absolute right-0 mt-2 w-56 overflow-hidden p-1.5 shadow-2xl"
+                >
+                  <div className="border-b border-[var(--p-border)] px-3 py-2">
+                    <p className="truncate text-xs font-medium text-white">{user.name}</p>
+                    <p className="font-mono-num truncate text-[11px] text-[var(--p-muted)]">
+                      @{user.username} · {user.role === "ADMIN" ? "Admin" : "Membro"}
+                    </p>
+                  </div>
+                  <div className="pt-1">
+                    {user.role === "ADMIN" && (
+                      <Link
+                        href="/admin"
+                        role="menuitem"
+                        onClick={() => setAccountMenuOpen(false)}
+                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs transition ${
+                          pathname.startsWith("/admin")
+                            ? "bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                            : "text-white/90 hover:bg-white/5 hover:text-white"
+                        }`}
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                        Painel Admin
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        openModal();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-white/90 transition hover:bg-white/5 hover:text-white cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                      Alterar senha
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        logout();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10 cursor-pointer"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Sair da conta
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>

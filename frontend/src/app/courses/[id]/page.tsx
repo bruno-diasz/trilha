@@ -31,6 +31,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { TimelineMarker, VideoPlayer } from "@/components/VideoPlayer";
+import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { NotesPanel } from "@/components/NotesPanel";
 import { FlashcardsPanel } from "@/components/FlashcardsPanel";
 import { RichDescription } from "@/components/RichDescription";
@@ -289,8 +290,12 @@ export default function CoursePlayerPage() {
     if (!course) return;
     setSyncing(true);
     setSyncMessage(null);
+    const isYoutube = course.source_type === "youtube";
+    const endpoint = isYoutube
+      ? `/api/courses/${course.id}/sync-youtube`
+      : `/api/telegram/sync/${course.id}`;
     try {
-      const res = await apiFetch<{ lessons_added: number }>(`/api/telegram/sync/${course.id}`, {
+      const res = await apiFetch<{ lessons_added: number }>(endpoint, {
         method: "POST",
       });
       await loadCourse();
@@ -300,7 +305,9 @@ export default function CoursePlayerPage() {
           : "Curso já está atualizado."
       );
     } catch {
-      setSyncMessage("Erro ao sincronizar com o Telegram.");
+      setSyncMessage(
+        isYoutube ? "Erro ao sincronizar playlist do YouTube." : "Erro ao sincronizar com o Telegram."
+      );
     } finally {
       setSyncing(false);
     }
@@ -710,32 +717,59 @@ export default function CoursePlayerPage() {
         /* PLAYER MODE: Standard (video + right sidebar) OR Theater (full-width video on top, tabs + playlist below) */
         <div className="space-y-6">
           {theaterMode && activeLesson && (
-            <VideoPlayer
-              courseId={course.id}
-              lesson={activeLesson}
-              autoStart={autoStartVideo}
-              initialTimeSeconds={initialTimeSeconds}
-              theaterMode={theaterMode}
-              onToggleTheater={toggleTheaterMode}
-              hasPrev={hasPrev}
-              hasNext={hasNext}
-              onProgressUpdated={handleProgressUpdated}
-              onPrevLesson={() => {
-                if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
-              }}
-              onNextLesson={() => {
-                if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
-              }}
-              onTimeRefReady={(getTime, seekTo) => {
-                getTimeRef.current = getTime;
-                seekToRef.current = seekTo;
-              }}
-              onThumbnailCaptured={handleThumbnailCaptured}
-              onNoteCreated={() => setNotesVersion((v) => v + 1)}
-              onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
-              downloadsEnabled={downloadsEnabled}
-              markers={lessonMarkers}
-            />
+            activeLesson.youtube_video_id ? (
+              <YouTubePlayer
+                courseId={course.id}
+                lesson={activeLesson}
+                autoStart={autoStartVideo}
+                initialTimeSeconds={initialTimeSeconds}
+                theaterMode={theaterMode}
+                onToggleTheater={toggleTheaterMode}
+                hasPrev={hasPrev}
+                hasNext={hasNext}
+                onProgressUpdated={handleProgressUpdated}
+                onPrevLesson={() => {
+                  if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
+                }}
+                onNextLesson={() => {
+                  if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
+                }}
+                onTimeRefReady={(getTime, seekTo) => {
+                  getTimeRef.current = getTime;
+                  seekToRef.current = seekTo;
+                }}
+                onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
+                markers={lessonMarkers}
+              />
+            ) : (
+              <VideoPlayer
+                courseId={course.id}
+                lesson={activeLesson}
+                autoStart={autoStartVideo}
+                initialTimeSeconds={initialTimeSeconds}
+                theaterMode={theaterMode}
+                onToggleTheater={toggleTheaterMode}
+                hasPrev={hasPrev}
+                hasNext={hasNext}
+                onProgressUpdated={handleProgressUpdated}
+                onPrevLesson={() => {
+                  if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
+                }}
+                onNextLesson={() => {
+                  if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
+                }}
+                onTimeRefReady={(getTime, seekTo) => {
+                  getTimeRef.current = getTime;
+                  seekToRef.current = seekTo;
+                }}
+                onThumbnailCaptured={handleThumbnailCaptured}
+                onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
+                downloadsEnabled={downloadsEnabled}
+                markers={lessonMarkers}
+              />
+            )
           )}
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_360px]">
@@ -743,32 +777,59 @@ export default function CoursePlayerPage() {
               {activeLesson ? (
                 <>
                   {!theaterMode && (
-                    <VideoPlayer
-                      courseId={course.id}
-                      lesson={activeLesson}
-                      autoStart={autoStartVideo}
-                      initialTimeSeconds={initialTimeSeconds}
-                      theaterMode={theaterMode}
-                      onToggleTheater={toggleTheaterMode}
-                      hasPrev={hasPrev}
-                      hasNext={hasNext}
-                      onProgressUpdated={handleProgressUpdated}
-                      onPrevLesson={() => {
-                        if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
-                      }}
-                      onNextLesson={() => {
-                        if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
-                      }}
-                      onTimeRefReady={(getTime, seekTo) => {
-                        getTimeRef.current = getTime;
-                        seekToRef.current = seekTo;
-                      }}
-                      onThumbnailCaptured={handleThumbnailCaptured}
-                      onNoteCreated={() => setNotesVersion((v) => v + 1)}
-                      onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
-                      downloadsEnabled={downloadsEnabled}
-                      markers={lessonMarkers}
-                    />
+                    activeLesson.youtube_video_id ? (
+                      <YouTubePlayer
+                        courseId={course.id}
+                        lesson={activeLesson}
+                        autoStart={autoStartVideo}
+                        initialTimeSeconds={initialTimeSeconds}
+                        theaterMode={theaterMode}
+                        onToggleTheater={toggleTheaterMode}
+                        hasPrev={hasPrev}
+                        hasNext={hasNext}
+                        onProgressUpdated={handleProgressUpdated}
+                        onPrevLesson={() => {
+                          if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
+                        }}
+                        onNextLesson={() => {
+                          if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
+                        }}
+                        onTimeRefReady={(getTime, seekTo) => {
+                          getTimeRef.current = getTime;
+                          seekToRef.current = seekTo;
+                        }}
+                        onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                        onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
+                        markers={lessonMarkers}
+                      />
+                    ) : (
+                      <VideoPlayer
+                        courseId={course.id}
+                        lesson={activeLesson}
+                        autoStart={autoStartVideo}
+                        initialTimeSeconds={initialTimeSeconds}
+                        theaterMode={theaterMode}
+                        onToggleTheater={toggleTheaterMode}
+                        hasPrev={hasPrev}
+                        hasNext={hasNext}
+                        onProgressUpdated={handleProgressUpdated}
+                        onPrevLesson={() => {
+                          if (hasPrev) openLessonInPlayer(flatLessons[activeIndex - 1].id, true);
+                        }}
+                        onNextLesson={() => {
+                          if (hasNext) openLessonInPlayer(flatLessons[activeIndex + 1].id, true);
+                        }}
+                        onTimeRefReady={(getTime, seekTo) => {
+                          getTimeRef.current = getTime;
+                          seekToRef.current = seekTo;
+                        }}
+                        onThumbnailCaptured={handleThumbnailCaptured}
+                        onNoteCreated={() => setNotesVersion((v) => v + 1)}
+                        onFlashcardCreated={() => setFlashcardsVersion((v) => v + 1)}
+                        downloadsEnabled={downloadsEnabled}
+                        markers={lessonMarkers}
+                      />
+                    )
                   )}
 
                 <div className="flex flex-wrap items-center gap-2.5">

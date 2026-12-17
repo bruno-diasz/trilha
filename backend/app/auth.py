@@ -133,3 +133,16 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Acesso restrito a administradores",
         )
     return current_user
+
+
+def user_can_access_course(course, user: User) -> bool:
+    """Admins can always access all courses. Members can access unrestricted courses
+    or restricted courses where they are explicitly listed in allowed_users."""
+    if user.role == "ADMIN":
+        return True
+    if getattr(course, "is_archived", False):
+        return False
+    if not getattr(course, "is_restricted", False):
+        return True
+    allowed = getattr(course, "allowed_users", None) or []
+    return any(u.id == user.id for u in allowed)

@@ -4,19 +4,25 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Ban,
+  BookOpen,
   Check,
   ChevronRight,
   DownloadCloud,
+  Globe,
   HardDrive,
   Image as ImageIcon,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Pencil,
+  PlaySquare,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Settings2,
+  ShieldCheck,
   Sparkles,
   Tag as TagIcon,
   Trash2,
@@ -29,7 +35,9 @@ import {
   API_BASE,
   apiFetch,
   ApiError,
+  CourseSummary,
   getToken,
+  mediaUrl,
   StorageStats,
   Tag,
   TelegramDialog,
@@ -39,6 +47,12 @@ import {
 import { useAuth } from "@/components/AuthProvider";
 import { PhoneInput } from "@/components/PhoneInput";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
+import {
+  AccessMode,
+  AccessSelector,
+  accessModeToPayload,
+  accessStateToMode,
+} from "@/components/AccessSelector";
 import { formatBytes } from "@/lib/format";
 
 function formatLastSeen(iso?: string | null): string {
@@ -68,8 +82,15 @@ interface UserCourseProgress {
   last_watched_at?: string | null;
 }
 
+type AdminTab = "import" | "courses" | "users" | "system";
+type ImportModalTarget =
+  | { source: "telegram"; dialog: TelegramDialog }
+  | { source: "youtube"; playlistUrl: string };
+
 export default function AdminPage() {
   const { user, refreshUser } = useAuth();
+  const [activeTab, setActiveTab] = useState<AdminTab>("import");
+  const [importSourceTab, setImportSourceTab] = useState<"telegram" | "youtube">("telegram");
 
   const [tgStatus, setTgStatus] = useState<TelegramStatus | null>(null);
   const [apiId, setApiId] = useState("");
@@ -89,12 +110,31 @@ export default function AdminPage() {
   const [dialogSearch, setDialogSearch] = useState("");
   const [loadingDialogs, setLoadingDialogs] = useState(false);
   const [importingId, setImportingId] = useState<number | null>(null);
-  const [importModalDialog, setImportModalDialog] = useState<TelegramDialog | null>(null);
+  const [importModal, setImportModal] = useState<ImportModalTarget | null>(null);
   const [importTitle, setImportTitle] = useState("");
   const [importCoverMode, setImportCoverMode] = useState<"auto" | "upload" | "url">("auto");
   const [importCoverFile, setImportCoverFile] = useState<File | null>(null);
   const [importCoverPreview, setImportCoverPreview] = useState<string | null>(null);
   const [importCoverUrl, setImportCoverUrl] = useState("");
+  const [autoCoverUrl, setAutoCoverUrl] = useState<string | null>(null);
+  const [autoCoverLoading, setAutoCoverLoading] = useState(false);
+  const [autoCoverMissing, setAutoCoverMissing] = useState(false);
+  const [importAccessMode, setImportAccessMode] = useState<AccessMode>("private");
+  const [importAllowedIds, setImportAllowedIds] = useState<string[]>([]);
+  const [importDestination, setImportDestination] = useState<"new_course" | "existing_course">("new_course");
+  const [importTargetCourseId, setImportTargetCourseId] = useState("");
+
+  const [ytPlaylistUrl, setYtPlaylistUrl] = useState("");
+  const [ytImporting, setYtImporting] = useState(false);
+  const [ytMsg, setYtMsg] = useState<{ text: string; courseId?: string } | null>(null);
+  const [ytErr, setYtErr] = useState<string | null>(null);
+
+  const [courses, setCourses] = useState<CourseSummary[]>([]);
+  const [courseSearch, setCourseSearch] = useState("");
+  const [accessModalCourse, setAccessModalCourse] = useState<CourseSummary | null>(null);
+  const [accessModalMode, setAccessModalMode] = useState<AccessMode>("private");
+  const [accessModalUserIds, setAccessModalUserIds] = useState<string[]>([]);
+  const [savingAccess, setSavingAccess] = useState(false);
 
   const [users, setUsers] = useState<User[]>([]);
   const [newUserName, setNewUserName] = useState("");
@@ -120,7 +160,7 @@ export default function AdminPage() {
   const [togglingDownloads, setTogglingDownloads] = useState(false);
 
   const loadAll = useCallback(async () => {
-    const [st, u, t, stor, appCfg] = await Promise.all([
+    const [st, u, t, stor, appCfg, courseList] = await Promise.all([
       apiFetch<TelegramStatus>("/api/telegram/status"),
       apiFetch<User[]>("/api/auth/users"),
       apiFetch<Tag[]>("/api/courses/tags"),
@@ -128,12 +168,14 @@ export default function AdminPage() {
       apiFetch<{ downloads_enabled: boolean }>("/api/settings").catch(() => ({
         downloads_enabled: true,
       })),
+      apiFetch<CourseSummary[]>("/api/courses").catch(() => []),
     ]);
     setTgStatus(st);
     setUsers(u);
     setTags(t);
     setStorage(stor);
     setDownloadsEnabled(appCfg.downloads_enabled);
+    setCourses(courseList);
   }, []);
 
   useEffect(() => {
@@ -227,19 +269,169 @@ export default function AdminPage() {
     }
   }
 
-  function openImportModal(dialog: TelegramDialog) {
-    setImportModalDialog(dialog);
-    setImportTitle(dialog.title);
+  useEffect(() => {
+    if (!importModal || importModal.source !== "telegram") {
+      setAutoCoverUrl(null);
+      setAutoCoverLoading(false);
+      setAutoCoverMissing(false);
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    setAutoCoverLoading(true);
+    setAutoCoverMissing(false);
+    setAutoCoverUrl(null);
+
+    const token = getToken();
+    fetch(`${API_BASE}/api/telegram/dialogs/${importModal.dialog.chat_id}/photo`, {
+      credentials: "include",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("no-photo");
+        const blob = await res.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setAutoCoverUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setAutoCoverMissing(true);
+      })
+      .finally(() => {
+        if (!cancelled) setAutoCoverLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [importModal]);
+
+  function openYouTubeImportModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ytPlaylistUrl.trim()) return;
+    setYtErr(null);
+    setYtMsg(null);
+    setImportModal({ source: "youtube", playlistUrl: ytPlaylistUrl.trim() });
+    setImportTitle("");
     setImportCoverMode("auto");
     setImportCoverFile(null);
     setImportCoverUrl("");
+    setImportAccessMode("private");
+    setImportAllowedIds([]);
+    setImportDestination("new_course");
+    setImportTargetCourseId(courses[0]?.id || "");
     if (importCoverPreview) URL.revokeObjectURL(importCoverPreview);
     setImportCoverPreview(null);
   }
 
+  async function handleConfirmYouTubeImport(playlistUrl: string) {
+    setYtImporting(true);
+    setYtErr(null);
+    setYtMsg(null);
+    try {
+      const isModule = importDestination === "existing_course" && Boolean(importTargetCourseId);
+      const res = await apiFetch<{
+        course_id: string;
+        title: string;
+        lessons_added: number;
+      }>("/api/courses/import-youtube", {
+        method: "POST",
+        body: JSON.stringify({
+          playlist_url: playlistUrl,
+          ...(isModule
+            ? {
+                target_course_id: importTargetCourseId,
+                ...(importTitle.trim() ? { module_title: importTitle.trim() } : {}),
+              }
+            : {
+                ...(importTitle.trim() ? { custom_title: importTitle.trim() } : {}),
+                ...accessModeToPayload(importAccessMode, importAllowedIds),
+              }),
+        }),
+      });
+
+      if (!isModule && res.course_id) {
+        if (importCoverMode === "upload" && importCoverFile) {
+          const form = new FormData();
+          form.append("file", importCoverFile);
+          const token = getToken();
+          await fetch(`${API_BASE}/api/courses/${res.course_id}/cover`, {
+            method: "POST",
+            credentials: "include",
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            body: form,
+          });
+        } else if (importCoverMode === "url" && importCoverUrl.trim().startsWith("http")) {
+          await apiFetch(`/api/courses/${res.course_id}/cover-url`, {
+            method: "POST",
+            body: JSON.stringify({ url: importCoverUrl.trim() }),
+          });
+        }
+      }
+
+      setYtMsg({
+        text: isModule
+          ? `Módulo adicionado ao curso "${res.title}" com ${res.lessons_added} aula(s).`
+          : `Playlist "${res.title}" importada com ${res.lessons_added} aula(s).`,
+        courseId: res.course_id,
+      });
+      setYtPlaylistUrl("");
+      setImportModal(null);
+      setImportCoverFile(null);
+      setImportCoverUrl("");
+      if (importCoverPreview) {
+        URL.revokeObjectURL(importCoverPreview);
+        setImportCoverPreview(null);
+      }
+      await loadAll();
+    } catch (err) {
+      setYtErr(err instanceof ApiError ? err.message : "Erro ao importar playlist do YouTube");
+      setImportModal(null);
+    } finally {
+      setYtImporting(false);
+    }
+  }
+
+  function openImportModal(dialog: TelegramDialog) {
+    setImportModal({ source: "telegram", dialog });
+    setImportTitle(dialog.title);
+    setImportCoverMode("auto");
+    setImportCoverFile(null);
+    setImportCoverUrl("");
+    setImportAccessMode("private");
+    setImportAllowedIds([]);
+    setImportDestination("new_course");
+    setImportTargetCourseId(courses[0]?.id || "");
+    if (importCoverPreview) URL.revokeObjectURL(importCoverPreview);
+    setImportCoverPreview(null);
+  }
+
+  function openCourseAccessModal(course: CourseSummary) {
+    setAccessModalCourse(course);
+    setAccessModalMode(accessStateToMode(course.is_restricted, course.allowed_user_ids));
+    setAccessModalUserIds(course.allowed_user_ids || []);
+  }
+
+  async function handleSaveCourseAccess() {
+    if (!accessModalCourse) return;
+    setSavingAccess(true);
+    try {
+      await apiFetch(`/api/courses/${accessModalCourse.id}`, {
+        method: "PATCH",
+        body: JSON.stringify(accessModeToPayload(accessModalMode, accessModalUserIds)),
+      });
+      setAccessModalCourse(null);
+      await loadAll();
+    } finally {
+      setSavingAccess(false);
+    }
+  }
+
   function closeImportModal() {
-    if (importingId !== null) return;
-    setImportModalDialog(null);
+    if (importingId !== null || ytImporting) return;
+    setImportModal(null);
     setImportCoverFile(null);
     setImportCoverUrl("");
     if (importCoverPreview) URL.revokeObjectURL(importCoverPreview);
@@ -254,7 +446,15 @@ export default function AdminPage() {
 
   async function handleImportGroup(
     chatId: number,
-    options?: { customTitle?: string; coverFile?: File | null; coverUrl?: string | null }
+    options?: {
+      customTitle?: string;
+      coverFile?: File | null;
+      coverUrl?: string | null;
+      isRestricted?: boolean;
+      allowedUserIds?: string[];
+      targetCourseId?: string;
+      moduleTitle?: string;
+    }
   ) {
     setImportingId(chatId);
     setTgErr(null);
@@ -269,7 +469,16 @@ export default function AdminPage() {
         method: "POST",
         body: JSON.stringify({
           chat_id: chatId,
-          ...(options?.customTitle?.trim() ? { custom_title: options.customTitle.trim() } : {}),
+          ...(options?.targetCourseId
+            ? {
+                target_course_id: options.targetCourseId,
+                ...(options.moduleTitle?.trim() ? { module_title: options.moduleTitle.trim() } : {}),
+              }
+            : {
+                ...(options?.customTitle?.trim() ? { custom_title: options.customTitle.trim() } : {}),
+                ...(options?.isRestricted !== undefined ? { is_restricted: options.isRestricted } : {}),
+                ...(options?.allowedUserIds !== undefined ? { allowed_user_ids: options.allowedUserIds } : {}),
+              }),
         }),
       });
 
@@ -296,14 +505,14 @@ export default function AdminPage() {
       setTgMsg(
         `Curso "${res.title}" importado com ${res.lessons_added} aula(s) e ${res.modules_created} módulo(s).`
       );
-      setImportModalDialog(null);
+      setImportModal(null);
       setImportCoverFile(null);
       setImportCoverUrl("");
       if (importCoverPreview) {
         URL.revokeObjectURL(importCoverPreview);
         setImportCoverPreview(null);
       }
-      await handleLoadDialogs();
+      await Promise.all([handleLoadDialogs(), loadAll()]);
     } catch (err) {
       setTgErr(
         err instanceof ApiError
@@ -441,17 +650,124 @@ export default function AdminPage() {
   const filteredDialogs = dialogs.filter((d) =>
     d.title.toLowerCase().includes(dialogSearch.trim().toLowerCase())
   );
+  const memberUsers = users.filter((u) => u.role !== "ADMIN");
+  const filteredCourses = courses.filter((c) =>
+    c.title.toLowerCase().includes(courseSearch.trim().toLowerCase())
+  );
 
   return (
-    <div className="mx-auto max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
-      <div data-enter className="border-b border-[var(--p-border)] pb-6">
-        <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
-          Configurações
-        </p>
-        <h1 className="mt-1 text-3xl text-white">Telegram, usuários e cache</h1>
+    <div className="mx-auto max-w-[1360px] space-y-6 px-5 py-10 sm:px-8">
+      <div data-enter className="space-y-5 border-b border-[var(--p-border)] pb-5">
+        <div>
+          <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
+            Administração
+          </p>
+          <h1 className="mt-1 text-3xl tracking-[-0.04em] text-white sm:text-4xl">
+            Painel de controle
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Seções administrativas">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "import"}
+            onClick={() => setActiveTab("import")}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
+              activeTab === "import"
+                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <DownloadCloud className="h-3.5 w-3.5" />
+            Importar
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "courses"}
+            onClick={() => setActiveTab("courses")}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
+              activeTab === "courses"
+                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            Cursos e Acesso
+            <span className="font-mono-num rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]">
+              {courses.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "users"}
+            onClick={() => setActiveTab("users")}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
+              activeTab === "users"
+                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Usuários
+            <span className="font-mono-num rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]">
+              {users.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "system"}
+            onClick={() => setActiveTab("system")}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
+              activeTab === "system"
+                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Sistema
+          </button>
+        </div>
       </div>
 
-      {/* 1. Telegram MTProto */}
+      {/* TAB 1: IMPORTAR (Telegram | YouTube) */}
+      {activeTab === "import" && (
+        <div className="space-y-4">
+          <div className="inline-flex rounded-[10px] border border-[var(--p-border)] bg-[var(--p-surface)] p-1">
+            <button
+              type="button"
+              onClick={() => setImportSourceTab("telegram")}
+              className={`inline-flex min-h-[34px] items-center gap-2 rounded-[7px] px-3.5 text-xs font-medium transition cursor-pointer ${
+                importSourceTab === "telegram"
+                  ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                  : "text-[var(--p-muted)] hover:text-white"
+              }`}
+            >
+              <Send className="h-3.5 w-3.5" />
+              Telegram
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportSourceTab("youtube")}
+              className={`inline-flex min-h-[34px] items-center gap-2 rounded-[7px] px-3.5 text-xs font-medium transition cursor-pointer ${
+                importSourceTab === "youtube"
+                  ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                  : "text-[var(--p-muted)] hover:text-white"
+              }`}
+            >
+              <PlaySquare className="h-3.5 w-3.5" />
+              YouTube
+            </button>
+          </div>
+
+          {importSourceTab === "telegram" && (
+      /* 1. Telegram MTProto */
       <section className="surface-card space-y-5 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -653,9 +969,172 @@ export default function AdminPage() {
           </div>
         )}
       </section>
+          )}
 
-      {/* 2. Users + Tags & Storage */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          {importSourceTab === "youtube" && (
+      <section className="surface-card space-y-4 p-6">
+        <div>
+          <div className="flex items-center gap-2">
+            <PlaySquare className="h-4 w-4 text-[var(--p-accent)]" />
+            <h2 className="text-base font-medium text-white">Importar Playlist do YouTube</h2>
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--p-muted)]">
+            Cole o link de uma playlist pública ou não listada. Na próxima etapa você escolhe destino, capa e quem pode ver.
+          </p>
+        </div>
+
+        <form onSubmit={openYouTubeImportModal} className="flex flex-col gap-2.5 sm:flex-row">
+          <input
+            type="url"
+            required
+            value={ytPlaylistUrl}
+            onChange={(e) => setYtPlaylistUrl(e.target.value)}
+            disabled={ytImporting}
+            placeholder="https://www.youtube.com/playlist?list=..."
+            className="field-input flex-1"
+          />
+          <button type="submit" disabled={ytImporting || !ytPlaylistUrl.trim()} className="btn-primary shrink-0">
+            <DownloadCloud className="h-4 w-4" />
+            Configurar e importar
+          </button>
+        </form>
+
+        {ytMsg && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-4 py-2.5 text-xs text-[var(--p-accent)]">
+            <span>{ytMsg.text}</span>
+            {ytMsg.courseId && (
+              <Link
+                href={`/courses/${ytMsg.courseId}`}
+                className="inline-flex items-center gap-1 font-semibold underline underline-offset-2 hover:text-white"
+              >
+                Abrir curso
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Link>
+            )}
+          </div>
+        )}
+        {ytErr && (
+          <p role="alert" className="rounded-[8px] border border-red-400/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+            {ytErr}
+          </p>
+        )}
+      </section>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: CURSOS E ACESSO */}
+      {activeTab === "courses" && (
+        <section className="surface-card space-y-4 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[var(--p-accent)]" />
+                <h2 className="text-base font-medium text-white">Cursos e controle de acesso</h2>
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--p-muted)]">
+                Defina rapidamente quem pode visualizar cada curso sem precisar abrir a página do curso.
+              </p>
+            </div>
+            <input
+              type="search"
+              value={courseSearch}
+              onChange={(e) => setCourseSearch(e.target.value)}
+              placeholder="Buscar curso..."
+              className="field-input sm:w-64"
+            />
+          </div>
+
+          {filteredCourses.length === 0 ? (
+            <div className="rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] py-12 text-center text-xs text-[var(--p-muted)]">
+              {courses.length === 0
+                ? "Nenhum curso importado ainda. Use a aba Importar para adicionar cursos do Telegram ou YouTube."
+                : "Nenhum curso encontrado com esse filtro."}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
+              {filteredCourses.map((c) => {
+                const allowedCount = (c.allowed_user_ids || []).length;
+                const isPrivate = Boolean(c.is_restricted) && allowedCount === 0;
+                const isSelected = Boolean(c.is_restricted) && allowedCount > 0;
+                const thumb = mediaUrl(c.cover_url);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 text-sm"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                      <div className="h-11 w-20 shrink-0 overflow-hidden rounded-[6px] border border-[var(--p-border)] bg-black">
+                        {thumb ? (
+                          <img src={thumb} alt="" className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-[var(--p-muted)]">
+                            <ImageIcon className="h-4 w-4" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-white">{c.title}</p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-mono-num rounded-[4px] border border-[var(--p-border)] px-1.5 py-0.5 text-[10px] text-[var(--p-muted)]">
+                            {c.source_type === "youtube" ? "YouTube" : "Telegram"}
+                          </span>
+                          <span className="font-mono-num text-[var(--p-muted)]">
+                            {c.total_lessons} aula(s)
+                          </span>
+                          {isPrivate ? (
+                            <span className="inline-flex items-center gap-1 rounded-[4px] border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                              <Lock className="h-2.5 w-2.5" />
+                              Privado (só admins)
+                            </span>
+                          ) : isSelected ? (
+                            <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--p-accent)]">
+                              <ShieldCheck className="h-2.5 w-2.5" />
+                              {allowedCount} membro(s)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-[4px] border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                              <Globe className="h-2.5 w-2.5" />
+                              Público
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openCourseAccessModal(c)}
+                        className="btn-primary !min-h-[34px] text-xs"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        Acesso
+                      </button>
+                      <Link
+                        href={`/courses/${c.id}/edit`}
+                        className="btn-secondary !min-h-[34px] text-xs"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Editar
+                      </Link>
+                      <Link
+                        href={`/courses/${c.id}`}
+                        className="btn-secondary !min-h-[34px] text-xs"
+                      >
+                        Abrir
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: USUÁRIOS */}
+      {activeTab === "users" && (
         <section className="surface-card space-y-4 p-6">
           <div>
             <div className="flex items-center gap-2">
@@ -802,8 +1281,11 @@ export default function AdminPage() {
             })}
           </div>
         </section>
+      )}
 
-        <div className="space-y-6">
+      {/* TAB 4: SISTEMA (Tags, Downloads e Armazenamento) */}
+      {activeTab === "system" && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <section className="surface-card space-y-4 p-6">
             <div className="flex items-center gap-2">
               <TagIcon className="h-4 w-4 text-[var(--p-accent)]" />
@@ -903,7 +1385,7 @@ export default function AdminPage() {
             </section>
           )}
         </div>
-      </div>
+      )}
       {/* User per-course progress modal */}
       {inspectingUser && (
         <div
@@ -1138,28 +1620,31 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* Import course modal with cover choice */}
-      {importModalDialog && (
+      {/* Unified Import Modal (Telegram & YouTube) */}
+      {importModal && (() => {
+        const isModalBusy = importingId !== null || ytImporting;
+        const isYouTube = importModal.source === "youtube";
+        return (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Importar curso"
+          aria-label="Configurar importação"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
-          <div className="surface-card w-full max-w-md space-y-5 p-6 shadow-2xl">
+          <div className="surface-card max-h-[90vh] w-full max-w-md space-y-5 overflow-y-auto p-6 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
-                  Importar do Telegram
+                  {isYouTube ? "Importar do YouTube" : "Importar do Telegram"}
                 </p>
                 <h2 className="mt-0.5 text-lg font-medium text-white">
-                  Configurar capa e título
+                  Configurar importação
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={closeImportModal}
-                disabled={importingId !== null}
+                disabled={isModalBusy}
                 aria-label="Fechar"
                 className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:text-white disabled:opacity-40 cursor-pointer"
               >
@@ -1168,125 +1653,241 @@ export default function AdminPage() {
             </div>
 
             <div className="space-y-4">
+              {courses.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-medium text-white/80">Destino da importação</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isModalBusy}
+                      onClick={() => setImportDestination("new_course")}
+                      className={`rounded-[8px] border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                        importDestination === "new_course"
+                          ? "border-[var(--p-accent)] bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                          : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                      }`}
+                    >
+                      Criar novo curso
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isModalBusy}
+                      onClick={() => {
+                        setImportDestination("existing_course");
+                        if (!importTargetCourseId && courses[0]) {
+                          setImportTargetCourseId(courses[0].id);
+                        }
+                      }}
+                      className={`rounded-[8px] border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                        importDestination === "existing_course"
+                          ? "border-[var(--p-accent)] bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                          : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                      }`}
+                    >
+                      Módulo de curso existente
+                    </button>
+                  </div>
+
+                  {importDestination === "existing_course" && (
+                    <div>
+                      <label
+                        htmlFor="import-target-course"
+                        className="mb-1.5 block text-xs font-medium text-white/80"
+                      >
+                        Curso de destino
+                      </label>
+                      <select
+                        id="import-target-course"
+                        value={importTargetCourseId}
+                        onChange={(e) => setImportTargetCourseId(e.target.value)}
+                        disabled={isModalBusy}
+                        className="field-input"
+                      >
+                        {courses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="import-course-title"
                   className="mb-1.5 block text-xs font-medium text-white/80"
                 >
-                  Título do curso
+                  {importDestination === "existing_course" ? "Nome do módulo" : "Título do curso"}
                 </label>
                 <input
                   id="import-course-title"
                   type="text"
                   value={importTitle}
                   onChange={(e) => setImportTitle(e.target.value)}
-                  disabled={importingId !== null}
+                  disabled={isModalBusy}
+                  placeholder={isYouTube ? "Deixe vazio para usar o nome da playlist" : ""}
                   className="field-input"
                 />
               </div>
 
-              <div className="space-y-2.5">
-                <p className="text-xs font-medium text-white/80">Capa do curso</p>
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={importingId !== null}
-                    onClick={() => setImportCoverMode("auto")}
-                    className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
-                      importCoverMode === "auto"
-                        ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
-                        : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    <Sparkles
-                      className={`h-3.5 w-3.5 ${
-                        importCoverMode === "auto" ? "text-[var(--p-accent)]" : ""
-                      }`}
-                    />
-                    <span className="text-xs font-medium">Automática</span>
-                  </button>
+              {importDestination === "new_course" && (
+                <>
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-medium text-white/80">Capa do curso</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        disabled={isModalBusy}
+                        onClick={() => setImportCoverMode("auto")}
+                        className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
+                          importCoverMode === "auto"
+                            ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
+                            : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                        }`}
+                      >
+                        <Sparkles
+                          className={`h-3.5 w-3.5 ${
+                            importCoverMode === "auto" ? "text-[var(--p-accent)]" : ""
+                          }`}
+                        />
+                        <span className="text-xs font-medium">Automática</span>
+                      </button>
 
-                  <button
-                    type="button"
-                    disabled={importingId !== null}
-                    onClick={() => setImportCoverMode("upload")}
-                    className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
-                      importCoverMode === "upload"
-                        ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
-                        : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    <ImageIcon
-                      className={`h-3.5 w-3.5 ${
-                        importCoverMode === "upload" ? "text-[var(--p-accent)]" : ""
-                      }`}
-                    />
-                    <span className="text-xs font-medium">Arquivo</span>
-                  </button>
+                      <button
+                        type="button"
+                        disabled={isModalBusy}
+                        onClick={() => setImportCoverMode("upload")}
+                        className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
+                          importCoverMode === "upload"
+                            ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
+                            : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                        }`}
+                      >
+                        <ImageIcon
+                          className={`h-3.5 w-3.5 ${
+                            importCoverMode === "upload" ? "text-[var(--p-accent)]" : ""
+                          }`}
+                        />
+                        <span className="text-xs font-medium">Arquivo</span>
+                      </button>
 
-                  <button
-                    type="button"
-                    disabled={importingId !== null}
-                    onClick={() => setImportCoverMode("url")}
-                    className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
-                      importCoverMode === "url"
-                        ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
-                        : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    <Search
-                      className={`h-3.5 w-3.5 ${
-                        importCoverMode === "url" ? "text-[var(--p-accent)]" : ""
-                      }`}
-                    />
-                    <span className="text-xs font-medium">Buscar web</span>
-                  </button>
-                </div>
+                      <button
+                        type="button"
+                        disabled={isModalBusy}
+                        onClick={() => setImportCoverMode("url")}
+                        className={`flex flex-col items-start gap-1 rounded-[8px] border p-2.5 text-left transition cursor-pointer ${
+                          importCoverMode === "url"
+                            ? "border-[var(--p-accent)] bg-[var(--p-accent)]/10 text-white"
+                            : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                        }`}
+                      >
+                        <Search
+                          className={`h-3.5 w-3.5 ${
+                            importCoverMode === "url" ? "text-[var(--p-accent)]" : ""
+                          }`}
+                        />
+                        <span className="text-xs font-medium">Buscar web</span>
+                      </button>
+                    </div>
 
-                {importCoverMode === "upload" && (
-                  <div className="space-y-2.5 pt-1">
-                    {importCoverPreview && (
-                      <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-black">
-                        <img
-                          src={importCoverPreview}
-                          alt="Pré-visualização da capa"
-                          className="h-full w-full object-cover"
+                    {importCoverMode === "auto" && (
+                      <div className="pt-1">
+                        {isYouTube ? (
+                          <div className="rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3.5 py-3 text-xs text-[var(--p-muted)]">
+                            Será usada automaticamente a miniatura do 1º vídeo da playlist. Se preferir, escolha <strong className="text-white">Arquivo</strong> ou <strong className="text-white">Buscar web</strong>.
+                          </div>
+                        ) : autoCoverLoading ? (
+                          <div className="flex aspect-video w-full items-center justify-center gap-2 rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] text-xs text-[var(--p-muted)]">
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Carregando foto do grupo...
+                          </div>
+                        ) : autoCoverUrl ? (
+                          <div className="space-y-1.5">
+                            <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-black">
+                              <img
+                                src={autoCoverUrl}
+                                alt="Foto atual do grupo no Telegram"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                            <p className="text-[11px] text-[var(--p-muted)]">
+                              Esta é a foto atual do grupo no Telegram que será usada como capa.
+                            </p>
+                          </div>
+                        ) : autoCoverMissing ? (
+                          <div className="rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3.5 py-3 text-xs text-[var(--p-muted)]">
+                            Este grupo não possui foto de perfil — será usada a miniatura do 1º vídeo (ou capa padrão). Se preferir, escolha <strong className="text-white">Arquivo</strong> ou <strong className="text-white">Buscar web</strong>.
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {importCoverMode === "upload" && (
+                      <div className="space-y-2.5 pt-1">
+                        {importCoverPreview && (
+                          <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-black">
+                            <img
+                              src={importCoverPreview}
+                              alt="Pré-visualização da capa"
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                        )}
+                        <label className="btn-secondary w-full cursor-pointer text-xs">
+                          <Upload className="h-3.5 w-3.5" />
+                          {importCoverFile ? importCoverFile.name : "Selecionar imagem (JPG, PNG ou WebP)"}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            disabled={isModalBusy}
+                            onChange={(e) => handleSelectImportCover(e.target.files?.[0] || null)}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {importCoverMode === "url" && (
+                      <div className="pt-1">
+                        <CoverImagePicker
+                          initialQuery={
+                            importTitle || (importModal.source === "telegram" ? importModal.dialog.title : "")
+                          }
+                          selectedUrl={importCoverUrl}
+                          onSelectUrl={setImportCoverUrl}
+                          disabled={isModalBusy}
+                          columns={2}
                         />
                       </div>
                     )}
-                    <label className="btn-secondary w-full cursor-pointer text-xs">
-                      <Upload className="h-3.5 w-3.5" />
-                      {importCoverFile ? importCoverFile.name : "Selecionar imagem (JPG, PNG ou WebP)"}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        disabled={importingId !== null}
-                        onChange={(e) => handleSelectImportCover(e.target.files?.[0] || null)}
-                        className="sr-only"
-                      />
-                    </label>
                   </div>
-                )}
 
-                {importCoverMode === "url" && (
-                  <div className="pt-1">
-                    <CoverImagePicker
-                      initialQuery={importTitle || importModalDialog.title}
-                      selectedUrl={importCoverUrl}
-                      onSelectUrl={setImportCoverUrl}
-                      disabled={importingId !== null}
-                      columns={2}
+                  <div className="space-y-2 border-t border-[var(--p-border)] pt-3">
+                    <p className="text-xs font-medium text-white/80">Quem pode ver este curso</p>
+                    <AccessSelector
+                      mode={importAccessMode}
+                      onModeChange={setImportAccessMode}
+                      selectedUserIds={importAllowedIds}
+                      onToggleUser={(id) =>
+                        setImportAllowedIds((prev) =>
+                          prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                        )
+                      }
+                      members={memberUsers}
+                      disabled={isModalBusy}
                     />
                   </div>
-                )}
-              </div>
+                </>
+              )}
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-[var(--p-border)] pt-4">
               <button
                 type="button"
                 onClick={closeImportModal}
-                disabled={importingId !== null}
+                disabled={isModalBusy}
                 className="btn-secondary !min-h-[36px] text-xs"
               >
                 Cancelar
@@ -1294,20 +1895,36 @@ export default function AdminPage() {
               <button
                 type="button"
                 disabled={
-                  importingId !== null ||
-                  (importCoverMode === "upload" && !importCoverFile) ||
-                  (importCoverMode === "url" && !importCoverUrl.trim().startsWith("http"))
+                  isModalBusy ||
+                  (importDestination === "existing_course" && !importTargetCourseId) ||
+                  (importDestination === "new_course" &&
+                    ((importCoverMode === "upload" && !importCoverFile) ||
+                      (importCoverMode === "url" && !importCoverUrl.trim().startsWith("http"))))
                 }
-                onClick={() =>
-                  handleImportGroup(importModalDialog.chat_id, {
-                    customTitle: importTitle,
-                    coverFile: importCoverMode === "upload" ? importCoverFile : null,
-                    coverUrl: importCoverMode === "url" ? importCoverUrl : null,
-                  })
-                }
+                onClick={() => {
+                  if (importModal.source === "youtube") {
+                    handleConfirmYouTubeImport(importModal.playlistUrl);
+                  } else {
+                    handleImportGroup(
+                      importModal.dialog.chat_id,
+                      importDestination === "existing_course"
+                        ? {
+                            targetCourseId: importTargetCourseId,
+                            moduleTitle: importTitle,
+                          }
+                        : {
+                            customTitle: importTitle,
+                            coverFile: importCoverMode === "upload" ? importCoverFile : null,
+                            coverUrl: importCoverMode === "url" ? importCoverUrl : null,
+                            isRestricted: importAccessMode !== "all",
+                            allowedUserIds: importAccessMode === "selected" ? importAllowedIds : [],
+                          }
+                    );
+                  }
+                }}
                 className="btn-primary !min-h-[36px] text-xs"
               >
-                {importingId !== null ? (
+                {isModalBusy ? (
                   <>
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     Importando...
@@ -1315,7 +1932,86 @@ export default function AdminPage() {
                 ) : (
                   <>
                     <DownloadCloud className="h-3.5 w-3.5" />
-                    Importar curso
+                    {importDestination === "existing_course" ? "Adicionar módulo" : "Importar curso"}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Quick Course Access Modal */}
+      {accessModalCourse && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Controle de acesso — ${accessModalCourse.title}`}
+          onClick={() => !savingAccess && setAccessModalCourse(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="surface-card w-full max-w-md space-y-5 p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
+                  Controle de acesso
+                </p>
+                <h2 className="mt-0.5 truncate text-lg font-medium text-white">
+                  {accessModalCourse.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAccessModalCourse(null)}
+                disabled={savingAccess}
+                aria-label="Fechar"
+                className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <AccessSelector
+              mode={accessModalMode}
+              onModeChange={setAccessModalMode}
+              selectedUserIds={accessModalUserIds}
+              onToggleUser={(id) =>
+                setAccessModalUserIds((prev) =>
+                  prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+                )
+              }
+              members={memberUsers}
+              disabled={savingAccess}
+            />
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--p-border)] pt-4">
+              <button
+                type="button"
+                onClick={() => setAccessModalCourse(null)}
+                disabled={savingAccess}
+                className="btn-secondary !min-h-[36px] text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCourseAccess}
+                disabled={savingAccess}
+                className="btn-primary !min-h-[36px] text-xs"
+              >
+                {savingAccess ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Salvando...
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    Salvar acesso
                   </>
                 )}
               </button>

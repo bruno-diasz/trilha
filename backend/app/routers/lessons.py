@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user, require_admin
+from app.auth import get_current_user, require_admin, user_can_access_course
 from app.config import settings
 from app.database import get_db
 from app.models import AppSettings, Course, Lesson, LessonAttachment, LessonNote, LessonProgress, User
@@ -53,6 +53,19 @@ def _is_valid_image_bytes(data: bytes) -> bool:
     return False
 
 
+async def _load_course_or_404(db: AsyncSession, course_id: str, user: User) -> Course:
+    course = (
+        await db.execute(
+            select(Course)
+            .options(selectinload(Course.allowed_users))
+            .where(Course.id == course_id)
+        )
+    ).scalar_one_or_none()
+    if not course or not user_can_access_course(course, user):
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+    return course
+
+
 @router.post("/{lesson_id}/thumbnail")
 async def upload_lesson_thumbnail(
     lesson_id: str,
@@ -63,6 +76,7 @@ async def upload_lesson_thumbnail(
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
     if lesson.thumbnail_path and current_user.role != "ADMIN":
         return {"thumbnail_url": f"/api/media/thumbs/{lesson.thumbnail_path}"}
 
@@ -95,6 +109,7 @@ async def stream_lesson(
         raise HTTPException(status_code=404, detail="Aula não encontrada")
     if lesson.is_hidden and current_user.role != "ADMIN":
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    course = await _load_course_or_404(db, lesson.course_id, current_user)
 
     # 1) Serve from offline cache if available
     if lesson.is_cached_offline and lesson.local_file_path:
@@ -122,12 +137,11 @@ async def stream_lesson(
             )
 
     # 2) Stream on demand from Telegram with 1 MB LRU chunk cache
-    course = (await db.execute(select(Course).where(Course.id == lesson.course_id))).scalar_one()
-    if course.is_archived and current_user.role != "ADMIN":
-        raise HTTPException(status_code=404, detail="Curso não encontrado")
+    chat_id = lesson.source_chat_id or course.telegram_chat_id
+    tg_msg_id = lesson.source_message_id or lesson.telegram_message_id
     file_size = lesson.file_size_bytes
     if file_size <= 0:
-        msg = await telegram_manager.get_message_cached(db, course.telegram_chat_id, lesson.telegram_message_id)
+        msg = await telegram_manager.get_message_cached(db, chat_id, tg_msg_id)
         file_size = getattr(getattr(msg, "document", None), "size", 0) or 0
         if file_size > 0:
             lesson.file_size_bytes = file_size
@@ -151,8 +165,6 @@ async def stream_lesson(
 
     # Release DB connection before starting long-lived video stream
     lesson_id_val = lesson.id
-    tg_msg_id = lesson.telegram_message_id
-    chat_id = course.telegram_chat_id
     mime_type = lesson.mime_type or "video/mp4"
     await db.close()
 
@@ -167,7 +179,7 @@ async def stream_lesson(
 @router.get("/attachments/{attachment_id}/download")
 async def download_attachment(
     attachment_id: str,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     att = (
@@ -177,11 +189,10 @@ async def download_attachment(
         raise HTTPException(status_code=404, detail="Anexo não encontrado")
 
     lesson = (await db.execute(select(Lesson).where(Lesson.id == att.lesson_id))).scalar_one()
-    course = (await db.execute(select(Course).where(Course.id == lesson.course_id))).scalar_one()
-    if course.is_archived and current_user.role != "ADMIN":
-        raise HTTPException(status_code=404, detail="Curso não encontrado")
+    course = await _load_course_or_404(db, lesson.course_id, current_user)
 
-    msg = await telegram_manager.get_message_cached(db, course.telegram_chat_id, att.telegram_message_id)
+    chat_id = lesson.source_chat_id or course.telegram_chat_id
+    msg = await telegram_manager.get_message_cached(db, chat_id, att.telegram_message_id)
     client = await telegram_manager.get_client(db)
     fname = quote(att.file_name or att.title or "anexo")
     mime_type = att.mime_type or "application/octet-stream"
@@ -209,6 +220,7 @@ async def update_progress(
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
 
     res = await db.execute(
         select(LessonProgress).where(
@@ -307,6 +319,10 @@ async def list_notes(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
     res = await db.execute(
         select(LessonNote)
         .where(LessonNote.lesson_id == lesson_id, LessonNote.user_id == current_user.id)
@@ -325,6 +341,7 @@ async def create_note(
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
     if not lesson:
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
 
     note = LessonNote(
         user_id=current_user.id,

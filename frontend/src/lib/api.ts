@@ -121,6 +121,7 @@ export interface Lesson {
   course_id: string;
   module_id?: string | null;
   telegram_message_id: number;
+  youtube_video_id?: string | null;
   lesson_code?: string | null;
   title: string;
   description_caption?: string | null;
@@ -150,11 +151,15 @@ export interface Module {
 
 export interface CourseSummary {
   id: string;
+  source_type?: "telegram" | "youtube";
   telegram_chat_id: number;
+  youtube_playlist_id?: string | null;
   title: string;
   description?: string | null;
   cover_url?: string | null;
   last_synced_at?: string | null;
+  is_restricted?: boolean;
+  allowed_user_ids?: string[];
   tags: Tag[];
   total_lessons: number;
   completed_lessons: number;

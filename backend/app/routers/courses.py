@@ -1,4 +1,5 @@
 import ipaddress
+import logging
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.auth import get_current_user, require_admin
+from app.auth import get_current_user, require_admin, user_can_access_course
 from app.config import settings
 from app.database import get_db
 from app.models import Course, Flashcard, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
@@ -23,6 +24,7 @@ from app.schemas import (
     CoursePriorityRequest,
     CourseSummaryOut,
     CourseUpdateRequest,
+    ImportResultResponse,
     LessonOut,
     ModuleCreateRequest,
     ModuleOut,
@@ -31,14 +33,21 @@ from app.schemas import (
     SearchResultOut,
     TagCreate,
     TagOut,
+    YouTubeImportRequest,
 )
 from app.services.course_parser import is_browser_playable
+from app.services.youtube_importer import import_or_sync_youtube_playlist
 
 router = APIRouter(prefix="/api/courses", tags=["courses"])
+logger = logging.getLogger(__name__)
 
 
 def _cover_url(path: Optional[str]) -> Optional[str]:
-    return f"/api/media/thumbs/{path}" if path else None
+    if not path:
+        return None
+    if path.startswith("http://") or path.startswith("https://"):
+        return path
+    return f"/api/media/thumbs/{path}"
 
 
 def _build_course_summary(
@@ -81,11 +90,15 @@ def _build_course_summary(
 
     return CourseSummaryOut(
         id=course.id,
+        source_type=course.source_type or "telegram",
         telegram_chat_id=course.telegram_chat_id,
+        youtube_playlist_id=course.youtube_playlist_id,
         title=course.title,
         description=course.description,
         cover_url=_cover_url(course.cover_path),
         last_synced_at=course.last_synced_at,
+        is_restricted=bool(course.is_restricted),
+        allowed_user_ids=[u.id for u in (course.allowed_users or [])],
         tags=[TagOut.model_validate(t) for t in course.tags],
         total_lessons=total_lessons,
         completed_lessons=completed_lessons,
@@ -244,7 +257,11 @@ async def continue_watching(
 ):
     res = await db.execute(
         select(LessonProgress)
-        .options(selectinload(LessonProgress.lesson).selectinload(Lesson.course))
+        .options(
+            selectinload(LessonProgress.lesson)
+            .selectinload(Lesson.course)
+            .selectinload(Course.allowed_users)
+        )
         .where(LessonProgress.user_id == current_user.id)
         .order_by(LessonProgress.last_watched_at.desc())
     )
@@ -254,7 +271,13 @@ async def continue_watching(
     seen_courses: set[str] = set()
     for prog in entries:
         lesson = prog.lesson
-        if not lesson or lesson.is_hidden or not lesson.course or lesson.course.is_archived:
+        if (
+            not lesson
+            or lesson.is_hidden
+            or not lesson.course
+            or lesson.course.is_archived
+            or not user_can_access_course(lesson.course, current_user)
+        ):
             continue
         if lesson.course_id in seen_courses:
             continue
@@ -296,10 +319,14 @@ async def search_catalog(
 
     res = await db.execute(
         select(Course)
-        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .options(
+            selectinload(Course.lessons),
+            selectinload(Course.tags),
+            selectinload(Course.allowed_users),
+        )
         .where(Course.is_archived == False)  # noqa: E712
     )
-    all_courses = res.scalars().all()
+    all_courses = [c for c in res.scalars().all() if user_can_access_course(c, current_user)]
 
     matched_courses: list[CourseSummaryOut] = []
     matched_lessons: list[dict] = []
@@ -331,6 +358,83 @@ async def search_catalog(
     return SearchResultOut(courses=matched_courses, lessons=matched_lessons[:40])
 
 
+@router.post("/import-youtube", response_model=ImportResultResponse)
+async def import_youtube_course(
+    body: YouTubeImportRequest,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        res = await import_or_sync_youtube_playlist(
+            db,
+            playlist_url=body.playlist_url,
+            custom_title=body.custom_title,
+            description=body.description,
+            is_restricted=body.is_restricted,
+            allowed_user_ids=body.allowed_user_ids,
+            target_course_id=body.target_course_id,
+            module_title=body.module_title,
+        )
+        return ImportResultResponse(**res)
+    except ValueError as exc:
+        logger.warning("YouTube import validation error (%s): %s", body.playlist_url, exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("YouTube import failed (%s)", body.playlist_url)
+        raise HTTPException(status_code=400, detail=f"Erro ao importar playlist: {exc}") from exc
+
+
+@router.post("/{course_id}/sync-youtube", response_model=ImportResultResponse)
+async def sync_youtube_course(
+    course_id: str,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
+    if not course or course.source_type != "youtube" or not course.youtube_playlist_id:
+        raise HTTPException(status_code=404, detail="Curso do YouTube não encontrado")
+    try:
+        res = await import_or_sync_youtube_playlist(
+            db,
+            playlist_url=f"https://www.youtube.com/playlist?list={course.youtube_playlist_id}",
+        )
+        total_modules = res["modules_created"]
+        total_lessons = res["lessons_added"]
+
+        linked_mods = (
+            await db.execute(
+                select(Module).where(
+                    Module.course_id == course.id,
+                    Module.youtube_playlist_id.is_not(None),
+                )
+            )
+        ).scalars().all()
+        for mod in linked_mods:
+            if not mod.youtube_playlist_id or mod.youtube_playlist_id == course.youtube_playlist_id:
+                continue
+            m_res = await import_or_sync_youtube_playlist(
+                db,
+                playlist_url=f"https://www.youtube.com/playlist?list={mod.youtube_playlist_id}",
+                target_course_id=course.id,
+                module_title=mod.title,
+            )
+            total_modules += m_res["modules_created"]
+            total_lessons += m_res["lessons_added"]
+
+        return ImportResultResponse(
+            course_id=course.id,
+            title=course.title,
+            modules_created=total_modules,
+            lessons_added=total_lessons,
+            attachments_added=0,
+            last_synced_message_id=res["last_synced_message_id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Erro ao sincronizar playlist: {exc}") from exc
+
+
 @router.get("", response_model=list[CourseSummaryOut])
 async def list_courses(
     status_filter: Optional[str] = Query(default=None, alias="status"),
@@ -341,11 +445,15 @@ async def list_courses(
 ):
     res = await db.execute(
         select(Course)
-        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .options(
+            selectinload(Course.lessons),
+            selectinload(Course.tags),
+            selectinload(Course.allowed_users),
+        )
         .where(Course.is_archived == False)  # noqa: E712
         .order_by(Course.created_at.desc())
     )
-    courses = res.scalars().all()
+    courses = [c for c in res.scalars().all() if user_can_access_course(c, current_user)]
     progress_map = await _load_user_progress_map(db, current_user.id)
     priority_map = await _load_user_priority_map(db, current_user.id)
 
@@ -374,8 +482,14 @@ async def set_course_priority(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
-    if not course:
+    course = (
+        await db.execute(
+            select(Course)
+            .options(selectinload(Course.allowed_users))
+            .where(Course.id == course_id)
+        )
+    ).scalar_one_or_none()
+    if not course or not user_can_access_course(course, current_user):
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
     existing = (
@@ -413,6 +527,7 @@ async def get_course_detail(
         select(Course)
         .options(
             selectinload(Course.tags),
+            selectinload(Course.allowed_users),
             selectinload(Course.modules)
             .selectinload(Module.lessons)
             .selectinload(Lesson.attachments),
@@ -421,7 +536,7 @@ async def get_course_detail(
         .where(Course.id == course_id)
     )
     course = res.scalar_one_or_none()
-    if not course:
+    if not course or not user_can_access_course(course, current_user):
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
     progress_map = await _load_user_progress_map(db, current_user.id)
@@ -447,6 +562,7 @@ async def get_course_detail(
                     course_id=l.course_id,
                     module_id=l.module_id,
                     telegram_message_id=l.telegram_message_id,
+                    youtube_video_id=l.youtube_video_id,
                     lesson_code=l.lesson_code,
                     title=l.title,
                     description_caption=l.description_caption,
@@ -458,7 +574,7 @@ async def get_course_detail(
                     sort_order=l.sort_order,
                     is_hidden=l.is_hidden,
                     is_cached_offline=l.is_cached_offline,
-                    is_browser_playable=is_browser_playable(l.mime_type, l.file_name),
+                    is_browser_playable=True if l.youtube_video_id else is_browser_playable(l.mime_type, l.file_name),
                     attachments=[AttachmentOut.model_validate(a) for a in l.attachments],
                     progress=ProgressOut(
                         position_seconds=prog.position_seconds if prog else 0,
@@ -493,7 +609,11 @@ async def update_course(
 ):
     res = await db.execute(
         select(Course)
-        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .options(
+            selectinload(Course.lessons),
+            selectinload(Course.tags),
+            selectinload(Course.allowed_users),
+        )
         .where(Course.id == course_id)
     )
     course = res.scalar_one_or_none()
@@ -506,6 +626,14 @@ async def update_course(
         course.description = body.description
     if body.is_archived is not None:
         course.is_archived = body.is_archived
+    if body.is_restricted is not None:
+        course.is_restricted = body.is_restricted
+    if body.allowed_user_ids is not None:
+        if body.allowed_user_ids:
+            users_res = await db.execute(select(User).where(User.id.in_(body.allowed_user_ids)))
+            course.allowed_users = list(users_res.scalars().all())
+        else:
+            course.allowed_users = []
     if body.tag_ids is not None:
         tags_res = await db.execute(select(Tag).where(Tag.id.in_(body.tag_ids)))
         course.tags = list(tags_res.scalars().all())
@@ -532,7 +660,11 @@ async def upload_course_cover(
 ):
     res = await db.execute(
         select(Course)
-        .options(selectinload(Course.lessons), selectinload(Course.tags))
+        .options(
+            selectinload(Course.lessons),
+            selectinload(Course.tags),
+            selectinload(Course.allowed_users),
+        )
         .where(Course.id == course_id)
     )
     course = res.scalar_one_or_none()
@@ -609,7 +741,11 @@ async def upload_course_cover_from_url(
     course = (
         await db.execute(
             select(Course)
-            .options(selectinload(Course.lessons), selectinload(Course.tags))
+            .options(
+                selectinload(Course.lessons),
+                selectinload(Course.tags),
+                selectinload(Course.allowed_users),
+            )
             .where(Course.id == course_id)
         )
     ).scalar_one_or_none()

@@ -36,6 +36,14 @@ course_tags = Table(
 )
 
 
+course_user_access = Table(
+    "course_user_access",
+    Base.metadata,
+    Column("course_id", String(36), ForeignKey("courses.id", ondelete="CASCADE"), primary_key=True),
+    Column("user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -100,13 +108,16 @@ class Course(Base):
     __tablename__ = "courses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    source_type: Mapped[str] = mapped_column(String(20), default="telegram", nullable=False)  # telegram | youtube
     telegram_chat_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    youtube_playlist_id: Mapped[Optional[str]] = mapped_column(String(120), unique=True, index=True, nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     cover_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     last_synced_message_id: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_restricted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     modules: Mapped[list["Module"]] = relationship(
@@ -121,6 +132,9 @@ class Course(Base):
     )
     tags: Mapped[list["Tag"]] = relationship(
         secondary=course_tags, back_populates="courses"
+    )
+    allowed_users: Mapped[list["User"]] = relationship(
+        secondary=course_user_access
     )
     user_priorities: Mapped[list["UserCoursePriority"]] = relationship(
         back_populates="course", cascade="all, delete-orphan"
@@ -137,6 +151,9 @@ class Module(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     source_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    telegram_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, index=True, nullable=True)
+    last_synced_message_id: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    youtube_playlist_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 
     course: Mapped["Course"] = relationship(back_populates="modules")
     lessons: Mapped[list["Lesson"]] = relationship(
@@ -159,6 +176,9 @@ class Lesson(Base):
         String(36), ForeignKey("modules.id", ondelete="SET NULL"), index=True, nullable=True
     )
     telegram_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    source_chat_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    source_message_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    youtube_video_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     lesson_code: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description_caption: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
