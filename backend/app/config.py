@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 24 * 7  # 7 days
 
     database_url: str = "sqlite+aiosqlite:///./data/app.db"
+    postgres_host: str = ""
+    postgres_port: int = 5432
+    postgres_user: str = "postgres"
+    postgres_password: str = ""
+    postgres_db: str = "trilha"
     storage_dir: str = "./data/storage"
     telegram_session_dir: str = "./data/sessions"
 
