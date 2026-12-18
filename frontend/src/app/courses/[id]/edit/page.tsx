@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   ExternalLink,
   Eye,
@@ -26,6 +28,8 @@ import {
 } from "@/components/AccessSelector";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useAuth } from "@/components/AuthProvider";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
+import { clearViewCache } from "@/lib/viewCache";
 
 interface LessonDraft {
   lesson_code: string;
@@ -40,6 +44,7 @@ export default function EditCoursePage() {
   const { user } = useAuth();
 
   const [course, setCourse] = useState<CourseDetail | null>(null);
+  const showEditSpinner = useDelayedLoading(!course, 160);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [members, setMembers] = useState<User[]>([]);
 
@@ -56,6 +61,7 @@ export default function EditCoursePage() {
 
   const [newModuleTitle, setNewModuleTitle] = useState("");
   const [savingAll, setSavingAll] = useState(false);
+  const [togglingArchive, setTogglingArchive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [uploadingCover, setUploadingCover] = useState(false);
   const [coverUrlInput, setCoverUrlInput] = useState("");
@@ -278,11 +284,39 @@ export default function EditCoursePage() {
     }
   }
 
+  async function handleToggleArchive() {
+    if (!course || togglingArchive) return;
+    setTogglingArchive(true);
+    setStatusMsg(null);
+    try {
+      const nextArchived = !Boolean(course.is_archived);
+      await apiFetch(`/api/courses/${params.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_archived: nextArchived }),
+      });
+      clearViewCache();
+      await loadData();
+      setStatusMsg(
+        nextArchived
+          ? "Curso arquivado. Ele foi ocultado do catálogo, mas suas anotações e flashcards continuam ativos."
+          : "Curso restaurado para o catálogo principal."
+      );
+      setTimeout(() => setStatusMsg(null), 3500);
+    } finally {
+      setTogglingArchive(false);
+    }
+  }
+
   async function handleDeleteCourse() {
-    if (!confirm("Excluir este curso da plataforma? O grupo ou playlist original não será alterado.")) {
+    if (
+      !confirm(
+        "Excluir este curso permanentemente da plataforma? Isso também remove progresso, anotações e flashcards dele. Para manter anotações e revisões, use 'Arquivar curso'."
+      )
+    ) {
       return;
     }
     await apiFetch(`/api/courses/${params.id}`, { method: "DELETE" });
+    clearViewCache();
     router.replace("/");
   }
 
@@ -322,14 +356,16 @@ export default function EditCoursePage() {
 
   if (!course) {
     return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--p-accent)] border-t-transparent" />
+      <div className="flex min-h-[60vh] w-full items-center justify-center">
+        {showEditSpinner && (
+          <div className="content-reveal h-5 w-5 animate-spin rounded-full border-2 border-[var(--p-accent)] border-t-transparent" />
+        )}
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-[1040px] space-y-8 px-5 py-8 pb-24 sm:px-8">
+    <div className="content-reveal mx-auto w-full max-w-[1040px] space-y-8 px-5 py-8 pb-24 sm:px-8">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--p-border)] pb-5">
         <div className="min-w-0 space-y-1.5">
           <button
@@ -340,13 +376,44 @@ export default function EditCoursePage() {
             <ArrowLeft className="h-3.5 w-3.5" />
             Voltar
           </button>
-          <h1 className="text-xl font-medium text-white sm:text-2xl">Editar curso</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-medium text-white sm:text-2xl">Editar curso</h1>
+            {course.is_archived && (
+              <span className="inline-flex items-center gap-1 rounded-[5px] border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/80">
+                <Archive className="h-3 w-3" />
+                Arquivado
+              </span>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link href={`/courses/${course.id}`} className="btn-secondary !min-h-[36px] text-xs">
             <ExternalLink className="h-3.5 w-3.5" />
             Abrir curso
           </Link>
+          <button
+            type="button"
+            disabled={togglingArchive}
+            onClick={handleToggleArchive}
+            title={
+              course.is_archived
+                ? "Restaurar curso para o catálogo"
+                : "Oculta do catálogo mantendo anotações e flashcards ativos"
+            }
+            className="btn-secondary !min-h-[36px] text-xs"
+          >
+            {course.is_archived ? (
+              <>
+                <ArchiveRestore className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                Desarquivar
+              </>
+            ) : (
+              <>
+                <Archive className="h-3.5 w-3.5" />
+                Arquivar curso
+              </>
+            )}
+          </button>
           <button
             type="button"
             onClick={handleDeleteCourse}
@@ -567,7 +634,7 @@ export default function EditCoursePage() {
                       onChange={(e) =>
                         updateLessonDraft(lesson.id, { module_id: e.target.value })
                       }
-                      className="rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2.5 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)]"
+                      className="w-44 max-w-full shrink-0 truncate rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] pl-2.5 pr-8 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)]"
                     >
                       {course.modules.map((m) => (
                         <option key={m.id} value={m.id}>

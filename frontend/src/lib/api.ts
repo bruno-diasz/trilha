@@ -80,6 +80,41 @@ export async function apiFetch<T>(
 
 // --- Shared Types ---
 
+export interface UserActivity {
+  page?: string | null;
+  course_id?: string | null;
+  course_title?: string | null;
+  lesson_id?: string | null;
+  lesson_title?: string | null;
+  lesson_code?: string | null;
+  position_seconds?: number;
+  is_playing?: boolean;
+}
+
+export interface ImportJobLogEntry {
+  ts: string;
+  level: "info" | "ok" | "warn" | "error" | string;
+  message: string;
+}
+
+export interface ImportJobStatus {
+  id: string;
+  source: "telegram" | "youtube" | string;
+  status: "running" | "completed" | "error";
+  percent: number;
+  stage: string;
+  logs: ImportJobLogEntry[];
+  result?: {
+    course_id: string;
+    title: string;
+    modules_created: number;
+    lessons_added: number;
+    attachments_added: number;
+    last_synced_message_id: number;
+  } | null;
+  error?: string | null;
+}
+
 export interface User {
   id: string;
   name: string;
@@ -90,6 +125,8 @@ export interface User {
   failed_login_attempts?: number;
   created_at: string;
   last_seen_at?: string | null;
+  is_online?: boolean;
+  current_activity?: UserActivity | null;
   completed_lessons?: number;
   total_lessons?: number;
   progress_percent?: number;
@@ -158,6 +195,7 @@ export interface CourseSummary {
   description?: string | null;
   cover_url?: string | null;
   last_synced_at?: string | null;
+  is_archived?: boolean;
   is_restricted?: boolean;
   allowed_user_ids?: string[];
   tags: Tag[];
@@ -247,4 +285,5 @@ export interface FlashcardStats {
   due_count: number;
   total_count: number;
   reviewed_today: number;
+  next_due_at?: string | null;
 }

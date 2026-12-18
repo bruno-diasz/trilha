@@ -36,6 +36,28 @@ class ChangePasswordRequest(BaseModel):
     new_password: str = Field(min_length=6, max_length=128)
 
 
+class UserActivityOut(BaseModel):
+    page: Optional[str] = None
+    course_id: Optional[str] = None
+    course_title: Optional[str] = None
+    lesson_id: Optional[str] = None
+    lesson_title: Optional[str] = None
+    lesson_code: Optional[str] = None
+    position_seconds: int = 0
+    is_playing: bool = False
+
+
+class PresenceHeartbeatRequest(BaseModel):
+    page: Optional[str] = Field(default=None, max_length=255)
+    course_id: Optional[str] = Field(default=None, max_length=64)
+    course_title: Optional[str] = Field(default=None, max_length=255)
+    lesson_id: Optional[str] = Field(default=None, max_length=64)
+    lesson_title: Optional[str] = Field(default=None, max_length=255)
+    lesson_code: Optional[str] = Field(default=None, max_length=32)
+    position_seconds: int = Field(default=0, ge=0)
+    is_playing: bool = False
+
+
 class UserOut(BaseModel):
     id: str
     name: str
@@ -46,6 +68,8 @@ class UserOut(BaseModel):
     failed_login_attempts: int = 0
     created_at: datetime
     last_seen_at: Optional[datetime] = None
+    is_online: bool = False
+    current_activity: Optional[UserActivityOut] = None
     completed_lessons: int = 0
     total_lessons: int = 0
     progress_percent: float = 0.0
@@ -133,6 +157,27 @@ class ImportResultResponse(BaseModel):
     last_synced_message_id: int
 
 
+class ImportJobLogEntry(BaseModel):
+    ts: str
+    level: str
+    message: str
+
+
+class ImportJobStartResponse(BaseModel):
+    job_id: str
+
+
+class ImportJobStatusOut(BaseModel):
+    id: str
+    source: str
+    status: str  # running | completed | error
+    percent: int
+    stage: str
+    logs: list[ImportJobLogEntry] = []
+    result: Optional[ImportResultResponse] = None
+    error: Optional[str] = None
+
+
 # --- Tags ---
 
 class TagCreate(BaseModel):
@@ -209,6 +254,7 @@ class CourseSummaryOut(BaseModel):
     description: Optional[str] = None
     cover_url: Optional[str] = None
     last_synced_at: Optional[datetime] = None
+    is_archived: bool = False
     is_restricted: bool = False
     allowed_user_ids: list[str] = []
     tags: list[TagOut] = []
@@ -375,3 +421,4 @@ class FlashcardStatsOut(BaseModel):
     due_count: int
     total_count: int
     reviewed_today: int
+    next_due_at: Optional[datetime] = None

@@ -27,6 +27,7 @@ import { apiFetch, Lesson } from "@/lib/api";
 import { MarkdownText } from "@/components/MarkdownText";
 import { TimelineMarker } from "@/components/VideoPlayer";
 import { formatDuration } from "@/lib/format";
+import { setWatchingActivity } from "@/lib/presence";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -101,6 +102,7 @@ function loadYouTubeIframeAPI(): Promise<void> {
 
 interface YouTubePlayerProps {
   courseId?: string;
+  courseTitle?: string;
   lesson: Lesson;
   autoStart?: boolean;
   initialTimeSeconds?: number | null;
@@ -119,6 +121,7 @@ interface YouTubePlayerProps {
 
 export function YouTubePlayer({
   courseId,
+  courseTitle,
   lesson,
   autoStart = false,
   initialTimeSeconds = null,
@@ -142,6 +145,30 @@ export function YouTubePlayer({
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+
+  useEffect(() => {
+    if (!isPlaying) {
+      setWatchingActivity(null, true);
+      return;
+    }
+    setWatchingActivity(
+      {
+        course_id: courseId || lesson.course_id,
+        course_title: courseTitle,
+        lesson_id: lesson.id,
+        lesson_title: lesson.title,
+        lesson_code: lesson.lesson_code,
+        is_playing: true,
+      },
+      true
+    );
+  }, [courseId, courseTitle, lesson.course_id, lesson.id, lesson.title, lesson.lesson_code, isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      setWatchingActivity(null, true);
+    };
+  }, []);
   const [duration, setDuration] = useState(lesson.duration_seconds || 0);
   const [bufferedPct, setBufferedPct] = useState(0);
   const [volume, setVolume] = useState<number>(() => {
@@ -677,14 +704,15 @@ export function YouTubePlayer({
         onMouseLeave={() => {
           if (isPlaying) setControlsVisible(false);
         }}
-        className={`group relative w-full overflow-hidden bg-black ${
-          isFullscreen
-            ? "h-screen w-screen"
-            : "aspect-video rounded-[10px] border border-[var(--p-border)]"
+        className={`group relative aspect-video w-full overflow-hidden rounded-[10px] border border-[var(--p-border)] bg-black select-none ${
+          isFullscreen ? "!aspect-auto h-screen w-screen rounded-none border-0" : ""
         }`}
       >
-        {/* YouTube IFrame container */}
-        <div ref={mountRef} className="pointer-events-none h-full w-full" />
+        {/* YouTube IFrame container — absolute inset-0 ensures 100% height inside aspect-video */}
+        <div
+          ref={mountRef}
+          className="pointer-events-none absolute inset-0 h-full w-full [&_iframe]:block [&_iframe]:h-full [&_iframe]:w-full"
+        />
 
         {/* Interactive click shield over YouTube iframe (play/pause + double-click fullscreen) */}
         <div

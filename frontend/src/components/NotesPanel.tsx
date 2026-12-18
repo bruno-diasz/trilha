@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, Note } from "@/lib/api";
+import { AnimatedModal } from "@/components/AnimatedModal";
 import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText";
 import { formatDuration } from "@/lib/format";
 
@@ -176,6 +177,7 @@ export function NotesPanel({
   onFlashcardCreated,
 }: NotesPanelProps) {
   const [notes, setNotes] = useState<Note[]>([]);
+  const [loadedLessonId, setLoadedLessonId] = useState<string | null>(null);
   const [content, setContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -188,11 +190,27 @@ export function NotesPanel({
   const [cardToast, setCardToast] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     setEditingId(null);
     apiFetch<Note[]>(`/api/lessons/${lessonId}/notes`)
-      .then(setNotes)
-      .catch(() => setNotes([]));
+      .then((data) => {
+        if (!cancelled) {
+          setNotes(data);
+          setLoadedLessonId(lessonId);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNotes([]);
+          setLoadedLessonId(lessonId);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [lessonId, refreshKey]);
+
+  const isLoadingNotes = loadedLessonId !== lessonId;
 
   async function handleAddNote() {
     if (!content.trim()) return;
@@ -289,12 +307,14 @@ export function NotesPanel({
         placeholder="Escreva em Markdown (# título, **negrito**, `código`, - lista). O segundo atual do vídeo é capturado automaticamente."
       />
 
-      {notes.length === 0 ? (
-        <p className="py-6 text-center text-xs text-[var(--p-muted)]">
+      {isLoadingNotes ? (
+        <div className="py-6" aria-hidden="true" />
+      ) : notes.length === 0 ? (
+        <p className="content-reveal py-6 text-center text-xs text-[var(--p-muted)]">
           Nenhuma anotação registrada nesta aula.
         </p>
       ) : (
-        <div className="divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
+        <div className="content-reveal divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
           {notes.map((note) => (
             <div key={note.id} className="group flex items-start gap-3.5 p-3.5">
               <button
@@ -371,19 +391,16 @@ export function NotesPanel({
         </div>
       )}
 
-      {convertingNote && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Transformar anotação em flashcard"
-          onClick={() => !creatingCard && setConvertingNote(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      <AnimatedModal
+        open={Boolean(convertingNote)}
+        canClose={!creatingCard}
+        onClose={() => setConvertingNote(null)}
+        ariaLabel="Transformar anotação em flashcard"
+      >
+        <form
+          onSubmit={handleConvertToFlashcard}
+          className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
         >
-          <form
-            onSubmit={handleConvertToFlashcard}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
-          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-[var(--p-accent)]" />
@@ -457,8 +474,7 @@ export function NotesPanel({
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
     </div>
   );
 }

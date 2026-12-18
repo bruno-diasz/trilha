@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Coffee, Pause, Play, RotateCcw, Timer, X } from "lucide-react";
 
 type Phase = "focus" | "break";
@@ -43,6 +43,9 @@ function formatClock(totalSeconds: number): string {
 
 export function PomodoroTimer() {
   const [open, setOpen] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [toggleInit, setToggleInit] = useState(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [presetIdx, setPresetIdx] = useState(0);
   const [phase, setPhase] = useState<Phase>("focus");
   const [running, setRunning] = useState(false);
@@ -86,16 +89,49 @@ export function PomodoroTimer() {
     return () => clearInterval(id);
   }, [running, phase, preset.breakMin, preset.focusMin]);
 
+  const closePopover = useCallback(() => {
+    setOpen((prev) => {
+      if (!prev) return prev;
+      setClosing(true);
+      const closeMs =
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--dropdown-close-dur")
+        ) || 150;
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = setTimeout(() => {
+        setClosing(false);
+      }, closeMs);
+      return false;
+    });
+  }, []);
+
+  function togglePopover() {
+    if (open) {
+      closePopover();
+    } else {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      setClosing(false);
+      setOpen(true);
+      setBanner(null);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     function onDocClick(e: MouseEvent) {
       if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        closePopover();
       }
     }
     document.addEventListener("mousedown", onDocClick);
     return () => document.removeEventListener("mousedown", onDocClick);
-  }, [open]);
+  }, [open, closePopover]);
 
   function selectPreset(idx: number) {
     setPresetIdx(idx);
@@ -130,10 +166,7 @@ export function PomodoroTimer() {
     <div ref={popoverRef} className="relative">
       <button
         type="button"
-        onClick={() => {
-          setOpen((v) => !v);
-          setBanner(null);
-        }}
+        onClick={togglePopover}
         title="Timer Pomodoro"
         aria-label="Timer Pomodoro"
         aria-expanded={open}
@@ -153,111 +186,122 @@ export function PomodoroTimer() {
         {isActive && <span>{formatClock(secondsLeft)}</span>}
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Timer Pomodoro"
-          className="surface-card absolute right-0 top-full z-50 mt-2 w-64 space-y-4 p-4 shadow-2xl"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
-              {phase === "focus" ? "Pomodoro · Foco" : "Pomodoro · Pausa"}
-            </span>
+      <div
+        role="dialog"
+        aria-label="Timer Pomodoro"
+        aria-hidden={!open}
+        data-origin="top-right"
+        className={`t-dropdown surface-card absolute right-0 top-full z-50 mt-2 w-64 space-y-4 p-4 shadow-2xl ${
+          open ? "is-open" : closing ? "is-closing" : ""
+        }`}
+      >
+        <div className="flex items-center justify-between">
+          <span className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
+            {phase === "focus" ? "Pomodoro · Foco" : "Pomodoro · Pausa"}
+          </span>
+          <button
+            type="button"
+            onClick={closePopover}
+            tabIndex={open ? 0 : -1}
+            aria-label="Fechar timer"
+            className="text-[var(--p-muted)] hover:text-white cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <p className="font-mono-num text-center text-3xl font-medium tracking-tight text-white">
+          {formatClock(secondsLeft)}
+        </p>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {PRESETS.map((p, idx) => (
             <button
+              key={p.label}
               type="button"
-              onClick={() => setOpen(false)}
-              aria-label="Fechar timer"
-              className="text-[var(--p-muted)] hover:text-white cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <p className="font-mono-num text-center text-3xl font-medium tracking-tight text-white">
-            {formatClock(secondsLeft)}
-          </p>
-
-          <div className="grid grid-cols-2 gap-1.5">
-            {PRESETS.map((p, idx) => (
-              <button
-                key={p.label}
-                type="button"
-                onClick={() => selectPreset(idx)}
-                className={`font-mono-num rounded-[6px] border py-1.5 text-[11px] transition cursor-pointer ${
-                  presetIdx === idx
-                    ? "border-[var(--p-accent)]/50 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                    : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
-                }`}
-              >
-                {p.label} min
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-xs text-[var(--p-muted)]">Tela cheia no foco</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={fullscreenOnFocus}
-              aria-label="Tela cheia ao iniciar foco"
-              onClick={() => {
-                const next = !fullscreenOnFocus;
-                setFullscreenOnFocus(next);
-                if (typeof window !== "undefined") {
-                  localStorage.setItem("trilha_pomodoro_fs", next ? "1" : "0");
-                }
-              }}
-              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer ${
-                fullscreenOnFocus
-                  ? "border-[var(--p-accent)] bg-[var(--p-accent)]"
-                  : "border-[var(--p-border-strong)] bg-[var(--p-bg)]"
+              tabIndex={open ? 0 : -1}
+              onClick={() => selectPreset(idx)}
+              className={`font-mono-num rounded-[6px] border py-1.5 text-[11px] transition cursor-pointer ${
+                presetIdx === idx
+                  ? "border-[var(--p-accent)]/50 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                  : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
               }`}
             >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
-                  fullscreenOnFocus
-                    ? "translate-x-4.5 bg-[var(--p-accent-ink)]"
-                    : "translate-x-0.5 bg-white/60"
-                }`}
-              />
+              {p.label} min
             </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const nextRunning = !running;
-                setRunning(nextRunning);
-                setBanner(null);
-                if (
-                  nextRunning &&
-                  phase === "focus" &&
-                  fullscreenOnFocus &&
-                  !document.fullscreenElement
-                ) {
-                  document.documentElement.requestFullscreen().catch(() => {});
-                  setOpen(false);
-                }
-              }}
-              className="btn-primary !min-h-[34px] flex-1 text-xs"
-            >
-              {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              {running ? "Pausar" : "Iniciar"}
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              aria-label="Reiniciar timer"
-              title="Reiniciar"
-              className="btn-secondary !min-h-[34px] !w-[34px] !px-0"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          ))}
         </div>
-      )}
+
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs text-[var(--p-muted)]">Tela cheia no foco</span>
+          <button
+            type="button"
+            role="switch"
+            tabIndex={open ? 0 : -1}
+            aria-checked={fullscreenOnFocus}
+            aria-label="Tela cheia ao iniciar foco"
+            data-on={fullscreenOnFocus ? "true" : "false"}
+            onClick={() => {
+              setToggleInit(true);
+              const next = !fullscreenOnFocus;
+              setFullscreenOnFocus(next);
+              if (typeof window !== "undefined") {
+                localStorage.setItem("trilha_pomodoro_fs", next ? "1" : "0");
+              }
+            }}
+            className={`t-toggle relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border p-0.5 cursor-pointer ${
+              toggleInit ? "is-init" : ""
+            } ${
+              fullscreenOnFocus
+                ? "border-[var(--p-accent)] bg-[var(--p-accent)]"
+                : "border-[var(--p-border-strong)] bg-[var(--p-bg)]"
+            }`}
+          >
+            <span
+              className={`t-toggle-thumb inline-block h-3.5 w-3.5 rounded-full ${
+                fullscreenOnFocus
+                  ? "bg-[var(--p-accent-ink)]"
+                  : "bg-white/60"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            tabIndex={open ? 0 : -1}
+            onClick={() => {
+              const nextRunning = !running;
+              setRunning(nextRunning);
+              setBanner(null);
+              if (
+                nextRunning &&
+                phase === "focus" &&
+                fullscreenOnFocus &&
+                !document.fullscreenElement
+              ) {
+                document.documentElement.requestFullscreen().catch(() => {});
+                closePopover();
+              }
+            }}
+            className="btn-primary !min-h-[34px] flex-1 text-xs"
+          >
+            {running ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {running ? "Pausar" : "Iniciar"}
+          </button>
+          <button
+            type="button"
+            tabIndex={open ? 0 : -1}
+            onClick={handleReset}
+            aria-label="Reiniciar timer"
+            title="Reiniciar"
+            className="btn-secondary !min-h-[34px] !w-[34px] !px-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
 
       {banner && !open && (
         <div className="surface-card absolute right-0 top-full z-50 mt-2 flex w-72 items-start justify-between gap-2 border-[var(--p-accent)]/40 bg-[#141414]/95 p-3 text-xs text-white shadow-2xl">

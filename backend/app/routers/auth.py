@@ -20,13 +20,16 @@ from app.models import Course, Lesson, LessonProgress, User
 from app.schemas import (
     ChangePasswordRequest,
     LoginRequest,
+    PresenceHeartbeatRequest,
     RegisterRequest,
     SetupStatusResponse,
     TokenResponse,
+    UserActivityOut,
     UserCourseProgressOut,
     UserOut,
     UserUpdateRequest,
 )
+from app.services.presence import presence_manager
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -178,6 +181,33 @@ async def change_own_password(
     return UserOut.model_validate(current_user)
 
 
+@router.post("/presence", status_code=status.HTTP_204_NO_CONTENT)
+async def update_presence(
+    body: PresenceHeartbeatRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    should_touch_db = presence_manager.heartbeat(
+        current_user.id,
+        page=body.page,
+        course_id=body.course_id,
+        course_title=body.course_title,
+        lesson_id=body.lesson_id,
+        lesson_title=body.lesson_title,
+        lesson_code=body.lesson_code,
+        position_seconds=body.position_seconds,
+        is_playing=body.is_playing,
+    )
+    if should_touch_db:
+        current_user.last_seen_at = datetime.now(timezone.utc)
+        await db.commit()
+
+
+@router.delete("/presence", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_presence(current_user: User = Depends(get_current_user)):
+    presence_manager.clear(current_user.id)
+
+
 @router.get("/users", response_model=list[UserOut])
 async def list_users(
     _: User = Depends(require_admin),
@@ -213,6 +243,21 @@ async def list_users(
     for u in users:
         completed = completed_map.get(u.id, 0)
         pct = round((completed / total_lessons) * 100, 1) if total_lessons > 0 else 0.0
+        active_presence = presence_manager.get_active(u.id)
+        activity_out = (
+            UserActivityOut(
+                page=active_presence.page,
+                course_id=active_presence.course_id,
+                course_title=active_presence.course_title,
+                lesson_id=active_presence.lesson_id,
+                lesson_title=active_presence.lesson_title,
+                lesson_code=active_presence.lesson_code,
+                position_seconds=active_presence.position_seconds,
+                is_playing=active_presence.is_playing,
+            )
+            if active_presence is not None
+            else None
+        )
         out.append(
             UserOut(
                 id=u.id,
@@ -224,6 +269,8 @@ async def list_users(
                 failed_login_attempts=int(u.failed_login_attempts or 0),
                 created_at=u.created_at,
                 last_seen_at=u.last_seen_at,
+                is_online=active_presence is not None,
+                current_activity=activity_out,
                 completed_lessons=completed,
                 total_lessons=total_lessons,
                 progress_percent=pct,

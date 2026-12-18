@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  Archive,
+  ArchiveRestore,
   Ban,
   BookOpen,
   Check,
@@ -16,6 +18,7 @@ import {
   Lock,
   LogOut,
   Pencil,
+  Play,
   PlaySquare,
   Plus,
   RefreshCw,
@@ -25,6 +28,7 @@ import {
   ShieldCheck,
   Sparkles,
   Tag as TagIcon,
+  Terminal,
   Trash2,
   Unlock,
   Upload,
@@ -37,6 +41,7 @@ import {
   ApiError,
   CourseSummary,
   getToken,
+  ImportJobStatus,
   mediaUrl,
   StorageStats,
   Tag,
@@ -45,6 +50,7 @@ import {
   User,
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { PhoneInput } from "@/components/PhoneInput";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import {
@@ -54,6 +60,7 @@ import {
   accessStateToMode,
 } from "@/components/AccessSelector";
 import { formatBytes } from "@/lib/format";
+import { clearViewCache } from "@/lib/viewCache";
 
 function formatLastSeen(iso?: string | null): string {
   if (!iso) return "Nunca acessou";
@@ -93,6 +100,7 @@ export default function AdminPage() {
   const [importSourceTab, setImportSourceTab] = useState<"telegram" | "youtube">("telegram");
 
   const [tgStatus, setTgStatus] = useState<TelegramStatus | null>(null);
+  const showTgSkeleton = useDelayedLoading(tgStatus === null, 160);
   const [apiId, setApiId] = useState("");
   const [apiHash, setApiHash] = useState("");
   const [phone, setPhone] = useState("");
@@ -128,9 +136,13 @@ export default function AdminPage() {
   const [ytImporting, setYtImporting] = useState(false);
   const [ytMsg, setYtMsg] = useState<{ text: string; courseId?: string } | null>(null);
   const [ytErr, setYtErr] = useState<string | null>(null);
+  const [activeImportJob, setActiveImportJob] = useState<ImportJobStatus | null>(null);
+  const importLogEndRef = useRef<HTMLDivElement | null>(null);
 
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [courseSearch, setCourseSearch] = useState("");
+  const [courseArchiveFilter, setCourseArchiveFilter] = useState<"active" | "archived">("active");
+  const [archivingCourseId, setArchivingCourseId] = useState<string | null>(null);
   const [accessModalCourse, setAccessModalCourse] = useState<CourseSummary | null>(null);
   const [accessModalMode, setAccessModalMode] = useState<AccessMode>("private");
   const [accessModalUserIds, setAccessModalUserIds] = useState<string[]>([]);
@@ -168,7 +180,7 @@ export default function AdminPage() {
       apiFetch<{ downloads_enabled: boolean }>("/api/settings").catch(() => ({
         downloads_enabled: true,
       })),
-      apiFetch<CourseSummary[]>("/api/courses").catch(() => []),
+      apiFetch<CourseSummary[]>("/api/courses?include_archived=true").catch(() => []),
     ]);
     setTgStatus(st);
     setUsers(u);
@@ -251,6 +263,13 @@ export default function AdminPage() {
   }
 
   async function handleTelegramLogout() {
+    if (
+      !confirm(
+        "Desconectar esta conta do Telegram? Cursos importados de grupos privados desta conta deixarão de reproduzir se você não a reconectar (ou se a nova conta não tiver acesso a esses grupos)."
+      )
+    ) {
+      return;
+    }
     await apiFetch("/api/telegram/logout", { method: "POST" });
     setDialogs([]);
     await loadAll();
@@ -326,30 +345,74 @@ export default function AdminPage() {
     setImportCoverPreview(null);
   }
 
+  useEffect(() => {
+    if (activeImportJob?.logs.length) {
+      importLogEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [activeImportJob?.logs.length]);
+
+  useEffect(() => {
+    if (user?.role !== "ADMIN" || activeTab !== "users") return;
+    const refreshUsers = () => {
+      apiFetch<User[]>("/api/auth/users")
+        .then((u) => {
+          setUsers(u);
+          setInspectingUser((prev) => (prev ? u.find((item) => item.id === prev.id) || prev : null));
+        })
+        .catch(() => {});
+    };
+    refreshUsers();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshUsers();
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [user, activeTab]);
+
+  async function runImportJob(
+    startEndpoint: string,
+    body: Record<string, unknown>
+  ): Promise<NonNullable<ImportJobStatus["result"]>> {
+    const { job_id } = await apiFetch<{ job_id: string }>(startEndpoint, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+
+    while (true) {
+      const status = await apiFetch<ImportJobStatus>(`/api/admin/import-jobs/${job_id}`);
+      setActiveImportJob(status);
+      if (status.status === "completed") {
+        if (!status.result) {
+          throw new Error("Importação concluída sem resultado.");
+        }
+        return status.result;
+      }
+      if (status.status === "error") {
+        throw new Error(status.error || "Falha ao importar curso.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
   async function handleConfirmYouTubeImport(playlistUrl: string) {
     setYtImporting(true);
     setYtErr(null);
     setYtMsg(null);
+    setImportModal(null);
     try {
       const isModule = importDestination === "existing_course" && Boolean(importTargetCourseId);
-      const res = await apiFetch<{
-        course_id: string;
-        title: string;
-        lessons_added: number;
-      }>("/api/courses/import-youtube", {
-        method: "POST",
-        body: JSON.stringify({
-          playlist_url: playlistUrl,
-          ...(isModule
-            ? {
-                target_course_id: importTargetCourseId,
-                ...(importTitle.trim() ? { module_title: importTitle.trim() } : {}),
-              }
-            : {
-                ...(importTitle.trim() ? { custom_title: importTitle.trim() } : {}),
-                ...accessModeToPayload(importAccessMode, importAllowedIds),
-              }),
-        }),
+      const res = await runImportJob("/api/courses/import-youtube/start", {
+        playlist_url: playlistUrl,
+        ...(isModule
+          ? {
+              target_course_id: importTargetCourseId,
+              ...(importTitle.trim() ? { module_title: importTitle.trim() } : {}),
+            }
+          : {
+              ...(importTitle.trim() ? { custom_title: importTitle.trim() } : {}),
+              ...accessModeToPayload(importAccessMode, importAllowedIds),
+            }),
       });
 
       if (!isModule && res.course_id) {
@@ -378,7 +441,6 @@ export default function AdminPage() {
         courseId: res.course_id,
       });
       setYtPlaylistUrl("");
-      setImportModal(null);
       setImportCoverFile(null);
       setImportCoverUrl("");
       if (importCoverPreview) {
@@ -387,8 +449,13 @@ export default function AdminPage() {
       }
       await loadAll();
     } catch (err) {
-      setYtErr(err instanceof ApiError ? err.message : "Erro ao importar playlist do YouTube");
-      setImportModal(null);
+      setYtErr(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Erro ao importar playlist do YouTube"
+      );
     } finally {
       setYtImporting(false);
     }
@@ -459,27 +526,20 @@ export default function AdminPage() {
     setImportingId(chatId);
     setTgErr(null);
     setTgMsg(null);
+    setImportModal(null);
     try {
-      const res = await apiFetch<{
-        course_id: string;
-        title: string;
-        lessons_added: number;
-        modules_created: number;
-      }>("/api/telegram/import", {
-        method: "POST",
-        body: JSON.stringify({
-          chat_id: chatId,
-          ...(options?.targetCourseId
-            ? {
-                target_course_id: options.targetCourseId,
-                ...(options.moduleTitle?.trim() ? { module_title: options.moduleTitle.trim() } : {}),
-              }
-            : {
-                ...(options?.customTitle?.trim() ? { custom_title: options.customTitle.trim() } : {}),
-                ...(options?.isRestricted !== undefined ? { is_restricted: options.isRestricted } : {}),
-                ...(options?.allowedUserIds !== undefined ? { allowed_user_ids: options.allowedUserIds } : {}),
-              }),
-        }),
+      const res = await runImportJob("/api/telegram/import/start", {
+        chat_id: chatId,
+        ...(options?.targetCourseId
+          ? {
+              target_course_id: options.targetCourseId,
+              ...(options.moduleTitle?.trim() ? { module_title: options.moduleTitle.trim() } : {}),
+            }
+          : {
+              ...(options?.customTitle?.trim() ? { custom_title: options.customTitle.trim() } : {}),
+              ...(options?.isRestricted !== undefined ? { is_restricted: options.isRestricted } : {}),
+              ...(options?.allowedUserIds !== undefined ? { allowed_user_ids: options.allowedUserIds } : {}),
+            }),
       });
 
       if (options?.coverFile && res.course_id) {
@@ -609,6 +669,21 @@ export default function AdminPage() {
     }
   }
 
+  async function handleToggleArchiveCourse(course: CourseSummary) {
+    setArchivingCourseId(course.id);
+    try {
+      const nextArchived = !Boolean(course.is_archived);
+      await apiFetch(`/api/courses/${course.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_archived: nextArchived }),
+      });
+      clearViewCache();
+      await loadAll();
+    } finally {
+      setArchivingCourseId(null);
+    }
+  }
+
   async function handleToggleUserBlock(target: User) {
     await apiFetch(`/api/auth/users/${target.id}`, {
       method: "PATCH",
@@ -651,13 +726,18 @@ export default function AdminPage() {
     d.title.toLowerCase().includes(dialogSearch.trim().toLowerCase())
   );
   const memberUsers = users.filter((u) => u.role !== "ADMIN");
-  const filteredCourses = courses.filter((c) =>
-    c.title.toLowerCase().includes(courseSearch.trim().toLowerCase())
-  );
+  const activeCoursesCount = courses.filter((c) => !c.is_archived).length;
+  const archivedCoursesCount = courses.filter((c) => c.is_archived).length;
+  const effectiveArchiveFilter = archivedCoursesCount === 0 ? "active" : courseArchiveFilter;
+  const filteredCourses = courses.filter((c) => {
+    const matchesArchive =
+      effectiveArchiveFilter === "archived" ? Boolean(c.is_archived) : !c.is_archived;
+    return matchesArchive && c.title.toLowerCase().includes(courseSearch.trim().toLowerCase());
+  });
 
   return (
-    <div className="mx-auto max-w-[1360px] space-y-6 px-5 py-10 sm:px-8">
-      <div data-enter className="space-y-5 border-b border-[var(--p-border)] pb-5">
+    <div className="mx-auto w-full max-w-[1360px] space-y-6 px-5 py-10 sm:px-8">
+      <div className="space-y-5 border-b border-[var(--p-border)] pb-5">
         <div>
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             Administração
@@ -696,8 +776,8 @@ export default function AdminPage() {
           >
             <BookOpen className="h-3.5 w-3.5" />
             Cursos e Acesso
-            <span className="font-mono-num rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]">
-              {courses.length}
+            <span className="font-mono-num min-w-[20px] rounded-full bg-white/10 px-1.5 py-0.5 text-center text-[10px]">
+              {activeCoursesCount}
             </span>
           </button>
 
@@ -714,7 +794,7 @@ export default function AdminPage() {
           >
             <Users className="h-3.5 w-3.5" />
             Usuários
-            <span className="font-mono-num rounded-full bg-white/10 px-1.5 py-0.5 text-[10px]">
+            <span className="font-mono-num min-w-[20px] rounded-full bg-white/10 px-1.5 py-0.5 text-center text-[10px]">
               {users.length}
             </span>
           </button>
@@ -766,6 +846,127 @@ export default function AdminPage() {
             </button>
           </div>
 
+          {activeImportJob && (
+            <section
+              aria-live="polite"
+              className={`content-reveal surface-card space-y-3.5 p-5 ${
+                activeImportJob.status === "error"
+                  ? "border-red-400/35"
+                  : activeImportJob.status === "completed"
+                    ? "border-[var(--p-accent)]/35"
+                    : ""
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {activeImportJob.status === "running" ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--p-accent)]" />
+                  ) : activeImportJob.status === "completed" ? (
+                    <Check className="h-4 w-4 shrink-0 text-[var(--p-accent)]" />
+                  ) : (
+                    <X className="h-4 w-4 shrink-0 text-red-400" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-white">
+                      {activeImportJob.stage}
+                    </p>
+                    <p className="font-mono-num text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
+                      Importação · {activeImportJob.source === "youtube" ? "YouTube" : "Telegram"}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <span
+                    className={`font-mono-num text-sm font-semibold ${
+                      activeImportJob.status === "error"
+                        ? "text-red-300"
+                        : "text-[var(--p-accent)]"
+                    }`}
+                  >
+                    {activeImportJob.percent}%
+                  </span>
+                  {activeImportJob.status !== "running" && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveImportJob(null)}
+                      aria-label="Fechar log de importação"
+                      className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ease-out ${
+                    activeImportJob.status === "error" ? "bg-red-400" : "bg-[var(--p-accent)]"
+                  }`}
+                  style={{ width: `${Math.max(activeImportJob.status === "running" ? 4 : 0, activeImportJob.percent)}%` }}
+                />
+              </div>
+
+              {activeImportJob.logs.length > 0 && (
+                <div className="rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] p-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--p-muted)]">
+                    <Terminal className="h-3 w-3 text-[var(--p-accent)]" />
+                    Log da importação
+                  </div>
+                  <div className="font-mono-num max-h-36 space-y-1 overflow-y-auto pr-1 text-[11px] leading-relaxed">
+                    {activeImportJob.logs.map((entry, idx) => (
+                      <div key={`${entry.ts}-${idx}`} className="flex items-start gap-2">
+                        <span className="shrink-0 text-[var(--p-muted)]">[{entry.ts}]</span>
+                        <span
+                          className={
+                            entry.level === "error"
+                              ? "text-red-300"
+                              : entry.level === "ok"
+                                ? "text-[var(--p-accent)]"
+                                : "text-white/80"
+                          }
+                        >
+                          {entry.message}
+                        </span>
+                      </div>
+                    ))}
+                    <div ref={importLogEndRef} />
+                  </div>
+                </div>
+              )}
+
+              {activeImportJob.status === "completed" && activeImportJob.result?.course_id && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--p-border)] pt-3">
+                  <p className="font-mono-num text-xs text-[var(--p-muted)]">
+                    <span className="font-medium text-white">{activeImportJob.result.title}</span>
+                    {" · "}
+                    {activeImportJob.result.modules_created} módulo(s) ·{" "}
+                    {activeImportJob.result.lessons_added} aula(s)
+                    {activeImportJob.result.attachments_added > 0
+                      ? ` · ${activeImportJob.result.attachments_added} anexo(s)`
+                      : ""}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href={`/courses/${activeImportJob.result.course_id}/edit`}
+                      className="btn-primary !min-h-[34px] text-xs"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Revisar / Editar curso
+                    </Link>
+                    <Link
+                      href={`/courses/${activeImportJob.result.course_id}`}
+                      className="btn-secondary !min-h-[34px] text-xs"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      Abrir curso
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
           {importSourceTab === "telegram" && (
       /* 1. Telegram MTProto */
       <section className="surface-card space-y-5 p-6">
@@ -805,7 +1006,11 @@ export default function AdminPage() {
         )}
 
         {tgStatus === null ? (
-          <div className="h-14 animate-pulse rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]" />
+          showTgSkeleton ? (
+            <div className="content-reveal h-14 animate-pulse rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]" />
+          ) : (
+            <div className="h-14" aria-hidden="true" />
+          )
         ) : !tgStatus.connected ? (
           <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             <form
@@ -1033,16 +1238,44 @@ export default function AdminPage() {
                 <h2 className="text-base font-medium text-white">Cursos e controle de acesso</h2>
               </div>
               <p className="mt-0.5 text-xs text-[var(--p-muted)]">
-                Defina rapidamente quem pode visualizar cada curso sem precisar abrir a página do curso.
+                Defina quem acessa cada curso ou arquive cursos concluídos (mantendo anotações e flashcards ativos).
               </p>
             </div>
-            <input
-              type="search"
-              value={courseSearch}
-              onChange={(e) => setCourseSearch(e.target.value)}
-              placeholder="Buscar curso..."
-              className="field-input sm:w-64"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              {archivedCoursesCount > 0 && (
+                <div className="inline-flex rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setCourseArchiveFilter("active")}
+                    className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      effectiveArchiveFilter === "active"
+                        ? "bg-[var(--p-surface-2)] text-white"
+                        : "text-[var(--p-muted)] hover:text-white"
+                    }`}
+                  >
+                    Ativos ({activeCoursesCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCourseArchiveFilter("archived")}
+                    className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      effectiveArchiveFilter === "archived"
+                        ? "bg-[var(--p-surface-2)] text-white"
+                        : "text-[var(--p-muted)] hover:text-white"
+                    }`}
+                  >
+                    Arquivados ({archivedCoursesCount})
+                  </button>
+                </div>
+              )}
+              <input
+                type="search"
+                value={courseSearch}
+                onChange={(e) => setCourseSearch(e.target.value)}
+                placeholder="Buscar curso..."
+                className="field-input sm:w-64"
+              />
+            </div>
           </div>
 
           {filteredCourses.length === 0 ? (
@@ -1076,6 +1309,12 @@ export default function AdminPage() {
                       <div className="min-w-0">
                         <p className="truncate font-medium text-white">{c.title}</p>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+                          {c.is_archived && (
+                            <span className="inline-flex items-center gap-1 rounded-[4px] border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-white/80">
+                              <Archive className="h-2.5 w-2.5" />
+                              Arquivado
+                            </span>
+                          )}
                           <span className="font-mono-num rounded-[4px] border border-[var(--p-border)] px-1.5 py-0.5 text-[10px] text-[var(--p-muted)]">
                             {c.source_type === "youtube" ? "YouTube" : "Telegram"}
                           </span>
@@ -1110,6 +1349,29 @@ export default function AdminPage() {
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         Acesso
+                      </button>
+                      <button
+                        type="button"
+                        disabled={archivingCourseId === c.id}
+                        onClick={() => handleToggleArchiveCourse(c)}
+                        title={
+                          c.is_archived
+                            ? "Restaurar curso para o catálogo"
+                            : "Arquivar curso (oculta do catálogo mantendo anotações e flashcards ativos)"
+                        }
+                        className="btn-secondary !min-h-[34px] text-xs"
+                      >
+                        {c.is_archived ? (
+                          <>
+                            <ArchiveRestore className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                            Restaurar
+                          </>
+                        ) : (
+                          <>
+                            <Archive className="h-3.5 w-3.5" />
+                            Arquivar
+                          </>
+                        )}
                       </button>
                       <Link
                         href={`/courses/${c.id}/edit`}
@@ -1204,8 +1466,21 @@ export default function AdminPage() {
                   className="group min-w-0 flex-1 space-y-1 text-left cursor-pointer"
                   title="Ver progresso por curso"
                 >
-                  <p className="flex items-center gap-1.5 font-medium text-white group-hover:text-[var(--p-accent)] transition-colors">
+                  <p className="flex flex-wrap items-center gap-1.5 font-medium text-white group-hover:text-[var(--p-accent)] transition-colors">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        u.is_online
+                          ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+                          : "bg-white/20"
+                      }`}
+                      title={u.is_online ? "Online agora" : "Offline"}
+                    />
                     <span className="truncate">{u.name}</span>
+                    {u.is_online && (
+                      <span className="font-mono-num rounded-[4px] border border-emerald-400/30 bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                        Online
+                      </span>
+                    )}
                     <span className="font-mono-num rounded-[4px] border border-[var(--p-border)] px-1.5 py-0.5 text-[10px] text-[var(--p-muted)]">
                       {u.role}
                     </span>
@@ -1219,8 +1494,33 @@ export default function AdminPage() {
                   <p className="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--p-muted)]">
                     <span>@{u.username}</span>
                     <span>·</span>
-                    <span>Último acesso: {formatLastSeen(u.last_seen_at)}</span>
+                    <span>
+                      {u.is_online ? "Ativo agora" : `Último acesso: ${formatLastSeen(u.last_seen_at)}`}
+                    </span>
                   </p>
+                  {u.is_online && u.current_activity?.is_playing && u.current_activity?.lesson_title && (
+                    <div className="mt-1 inline-flex max-w-full items-center gap-2 rounded-[6px] border border-[var(--p-accent)]/25 bg-[var(--p-accent)]/[0.07] px-2.5 py-1 text-[11px]">
+                      <span className="flex h-3 items-end gap-[2px] shrink-0" aria-hidden="true">
+                        <span className="eq-bar h-full w-[2px] rounded-full bg-[var(--p-accent)]" />
+                        <span
+                          className="eq-bar h-full w-[2px] rounded-full bg-[var(--p-accent)]"
+                          style={{ animationDelay: "180ms" }}
+                        />
+                        <span
+                          className="eq-bar h-full w-[2px] rounded-full bg-[var(--p-accent)]"
+                          style={{ animationDelay: "360ms" }}
+                        />
+                      </span>
+                      <span className="shrink-0 font-medium text-[var(--p-accent)]">
+                        Assistindo:
+                      </span>
+                      <span className="truncate text-white/90">
+                        {u.current_activity.course_title ? `${u.current_activity.course_title} · ` : ""}
+                        {u.current_activity.lesson_code ? `${u.current_activity.lesson_code} ` : ""}
+                        {u.current_activity.lesson_title}
+                      </span>
+                    </div>
+                  )}
                   {totalLessons > 0 && (
                     <div className="flex items-center gap-2 pt-0.5">
                       <div className="h-1 w-24 overflow-hidden rounded-full bg-white/10">
@@ -1401,12 +1701,35 @@ export default function AdminPage() {
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--p-border)] p-5">
               <div>
-                <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
-                  @{inspectingUser.username} · Último acesso: {formatLastSeen(inspectingUser.last_seen_at)}
+                <p className="font-mono-num flex items-center gap-2 text-[11px] text-[var(--p-muted)]">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      inspectingUser.is_online ? "bg-emerald-400" : "bg-white/20"
+                    }`}
+                  />
+                  <span>
+                    @{inspectingUser.username} ·{" "}
+                    {inspectingUser.is_online
+                      ? "Online agora"
+                      : `Último acesso: ${formatLastSeen(inspectingUser.last_seen_at)}`}
+                  </span>
                 </p>
                 <h2 className="mt-0.5 text-lg font-medium text-white">
                   Progresso de {inspectingUser.name}
                 </h2>
+                {inspectingUser.is_online &&
+                  inspectingUser.current_activity?.is_playing &&
+                  inspectingUser.current_activity?.lesson_title && (
+                  <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-[6px] border border-[var(--p-accent)]/25 bg-[var(--p-accent)]/[0.08] px-2.5 py-1 text-[11px]">
+                    <Play className="h-3 w-3 shrink-0 fill-current text-[var(--p-accent)]" />
+                    <span className="truncate text-white/90">
+                      {inspectingUser.current_activity.course_title
+                        ? `${inspectingUser.current_activity.course_title} · `
+                        : ""}
+                      {inspectingUser.current_activity.lesson_title}
+                    </span>
+                  </div>
+                )}
               </div>
               <button
                 type="button"

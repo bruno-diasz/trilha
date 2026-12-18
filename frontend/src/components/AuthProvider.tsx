@@ -3,6 +3,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { apiFetch, getToken, setToken, User } from "@/lib/api";
+import {
+  clearPresenceStatus,
+  sendPresenceHeartbeat,
+  setPresencePage,
+  setWatchingActivity,
+} from "@/lib/presence";
+import { clearViewCache } from "@/lib/viewCache";
 
 interface AuthContextValue {
   user: User | null;
@@ -52,7 +59,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [loading, user, pathname, router]);
 
+  useEffect(() => {
+    if (!user || pathname === "/login") return;
+    setPresencePage(pathname);
+    if (!pathname.startsWith("/courses/")) {
+      setWatchingActivity(null, false);
+    }
+    void sendPresenceHeartbeat();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void sendPresenceHeartbeat();
+      }
+    }, 20000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void sendPresenceHeartbeat();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user, pathname]);
+
   const logout = useCallback(() => {
+    void clearPresenceStatus();
+    clearViewCache();
     apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     setToken(null);
     setUser(null);

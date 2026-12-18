@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Course, Lesson, Module, User
+from app.services.import_jobs import ProgressCallback
 
 ALLOWED_YT_HOSTS = {
     "youtube.com",
@@ -103,8 +104,15 @@ async def import_or_sync_youtube_playlist(
     allowed_user_ids: Optional[list[str]] = None,
     target_course_id: Optional[str] = None,
     module_title: Optional[str] = None,
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> dict:
+    def report(pct: int, stage: str, msg: Optional[str] = None, level: str = "info") -> None:
+        if progress_cb:
+            progress_cb(pct, stage, msg, level)
+
+    report(10, "Validando URL da playlist...", f"Validando endereço: {playlist_url.strip()}")
     canonical_url, parsed_playlist_id = _extract_playlist_url(playlist_url)
+    report(25, "Consultando YouTube...", "Buscando vídeos e metadados da playlist (yt-dlp)...")
     meta = await asyncio.to_thread(_fetch_playlist_metadata, canonical_url)
 
     playlist_id = parsed_playlist_id or meta["playlist_id"]
@@ -112,6 +120,11 @@ async def import_or_sync_youtube_playlist(
         raise ValueError("Não foi possível identificar o ID da playlist.")
 
     videos = meta["videos"]
+    report(
+        65,
+        f"Playlist lida ({len(videos)} vídeos)",
+        f"Encontrados {len(videos)} vídeo(s) disponíveis em \"{meta['title']}\".",
+    )
     modules_created = 0
 
     if target_course_id:
@@ -215,8 +228,9 @@ async def import_or_sync_youtube_playlist(
                 modules_created = 1
                 target_module_id = default_module.id
 
+    report(82, "Salvando aulas...", f"Gravando aulas da playlist no banco de dados...")
     lessons_added = 0
-    for v in videos:
+    for idx, v in enumerate(videos, start=1):
         if v["video_id"] in existing_video_ids:
             continue
         lesson = Lesson(
@@ -237,10 +251,18 @@ async def import_or_sync_youtube_playlist(
         next_sort_order += 1
         next_msg_id += msg_id_step
         lessons_added += 1
+        if idx % 20 == 0:
+            pct = 82 + int((idx / max(1, len(videos))) * 12)
+            report(pct, f"Salvando aulas ({idx}/{len(videos)})...")
 
     if not target_course_id:
         course.last_synced_message_id = max(course.last_synced_message_id, next_msg_id - 1)
     course.last_synced_at = datetime.now(timezone.utc)
+    report(
+        96,
+        "Finalizando importação...",
+        f"Commitando {lessons_added} aula(s) e {modules_created} módulo(s)...",
+    )
     await db.commit()
 
     return {

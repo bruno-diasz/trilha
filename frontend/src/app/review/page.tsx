@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  ArrowRight,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -15,31 +16,84 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Search,
+  Sparkles,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
 import { apiFetch, CourseSummary, FlashcardItem, FlashcardStats } from "@/lib/api";
+import { AnimatedModal } from "@/components/AnimatedModal";
 import { useAuth } from "@/components/AuthProvider";
 import { MarkdownText } from "@/components/MarkdownText";
+import { SlidingTabs } from "@/components/SlidingTabs";
+import { ClickSpark } from "@/components/reactbits/ClickSpark";
+import { CountUp } from "@/components/reactbits/CountUp";
+import { SpotlightCard } from "@/components/reactbits/SpotlightCard";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatDuration } from "@/lib/format";
+import { getViewCache, setViewCache } from "@/lib/viewCache";
 
 function previewNextInterval(card: FlashcardItem, quality: 1 | 2 | 3 | 4): string {
   const ef = card.ease_factor || 2.5;
   const reps = card.repetitions || 0;
   const interval = card.interval_days || 0;
 
-  if (quality === 1) return "10 min";
+  if (quality === 1) return "Nesta sessão";
+  if (reps === 0) {
+    if (quality === 2) return "1d";
+    if (quality === 3) return "2d";
+    return "4d";
+  }
+
+  const good =
+    reps === 1
+      ? Math.max(3, Math.round(Math.max(interval, 1) * ef))
+      : Math.max(interval + 1, Math.round(Math.max(interval, 1) * ef));
+
+  if (quality === 3) return `${good}d`;
+
   if (quality === 2) {
-    const d = interval === 0 ? 1 : Math.max(1, Math.round(interval * 1.2));
-    return `${d}d`;
+    let hard = Math.max(interval >= 1 ? interval + 1 : 1, Math.round(Math.max(interval, 1) * 1.2));
+    if (hard >= good) hard = Math.max(1, good - 1);
+    return `${hard}d`;
   }
-  if (quality === 3) {
-    const d = reps === 0 ? 1 : reps === 1 ? 3 : Math.max(1, Math.round(interval * ef));
-    return `${d}d`;
-  }
-  const d = reps === 0 ? 4 : Math.max(2, Math.round(interval * ef * 1.3));
-  return `${d}d`;
+
+  const easy = Math.max(good + 1, Math.round(Math.max(interval, 1) * ef * 1.3));
+  return `${easy}d`;
+}
+
+function isSameLocalDay(iso?: string | null): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+}
+
+function formatNextDueLabel(iso?: string | null): string | null {
+  if (!iso) return null;
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const diffMs = target.getTime() - now.getTime();
+  if (diffMs <= 0) return "disponível agora";
+
+  const diffHours = Math.round(diffMs / (1000 * 60 * 60));
+  if (diffHours < 1) return "em menos de 1 hora";
+  if (diffHours < 20) return `em ${diffHours}h`;
+
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetMidnight = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+  const dayDiff = Math.round((targetMidnight - todayMidnight) / (1000 * 60 * 60 * 24));
+  const dateStr = target.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  if (dayDiff === 1) return `amanhã (${dateStr})`;
+  if (dayDiff > 1 && dayDiff <= 7) return `em ${dayDiff} dias (${dateStr})`;
+  return `em ${dateStr}`;
 }
 
 function escapeCsvCell(val: string): string {
@@ -50,27 +104,54 @@ function escapeCsvCell(val: string): string {
   return clean;
 }
 
+interface ReviewCache {
+  courses: CourseSummary[];
+  stats: FlashcardStats | null;
+  dueCards: FlashcardItem[];
+  allCards: FlashcardItem[];
+}
+
 export default function ReviewPage() {
   const { user, loading } = useAuth();
+  const cached = getViewCache<ReviewCache>(user?.id, "review");
+  const [hadInitialCache] = useState<boolean>(() => Boolean(cached));
+
   const [mode, setMode] = useState<"study" | "all">("study");
   const [courseFilter, setCourseFilter] = useState("");
-  const [courses, setCourses] = useState<CourseSummary[]>([]);
-  const [stats, setStats] = useState<FlashcardStats | null>(null);
-  const [dueCards, setDueCards] = useState<FlashcardItem[]>([]);
-  const [allCards, setAllCards] = useState<FlashcardItem[]>([]);
-  const [fetching, setFetching] = useState(true);
+  const [courses, setCourses] = useState<CourseSummary[]>(() => cached?.courses ?? []);
+  const [stats, setStats] = useState<FlashcardStats | null>(() => cached?.stats ?? null);
+  const [dueCards, setDueCards] = useState<FlashcardItem[]>(() => cached?.dueCards ?? []);
+  const [allCards, setAllCards] = useState<FlashcardItem[]>(() => cached?.allCards ?? []);
+  const [fetching, setFetching] = useState(!cached);
+  const [filtering, setFiltering] = useState(false);
+  const hasLoadedOnceRef = useRef(Boolean(cached));
+  const loadSeqRef = useRef(0);
+  const showSkeleton = useDelayedLoading(fetching, 160);
 
   const [sessionStarted, setSessionStarted] = useState(false);
+  const [sessionTotal, setSessionTotal] = useState(0);
+  const [sessionCompleted, setSessionCompleted] = useState(0);
+  const [sessionHits, setSessionHits] = useState(0);
+  const [sessionMisses, setSessionMisses] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [lastReviewed, setLastReviewed] = useState<{
     card: FlashcardItem;
     quality: 1 | 2 | 3 | 4;
+    wasReviewedTodayBefore: boolean;
   } | null>(null);
   const [undoing, setUndoing] = useState(false);
 
-  // Hidden-by-default answers in "Todos os cards"
+  // Free practice mode (study any cards without altering SM-2 schedule)
+  const [practiceQueue, setPracticeQueue] = useState<FlashcardItem[] | null>(null);
+  const [practiceTotal, setPracticeTotal] = useState(0);
+  const [practiceDone, setPracticeDone] = useState(0);
+
+  // Hidden-by-default answers, search & safe 2-click delete in "Todos os cards"
   const [revealedCardIds, setRevealedCardIds] = useState<Record<string, boolean>>({});
+  const [cardSearch, setCardSearch] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const deleteConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Edit modal
   const [editingCard, setEditingCard] = useState<FlashcardItem | null>(null);
@@ -86,19 +167,41 @@ export default function ReviewPage() {
   const [creating, setCreating] = useState(false);
 
   const loadData = useCallback(
-    async (cId: string) => {
+    async (cId: string, silent = false) => {
+      const seq = ++loadSeqRef.current;
+      if (hasLoadedOnceRef.current && !silent) {
+        setFiltering(true);
+      }
       const qs = cId ? `&course_id=${cId}` : "";
-      const [due, all, st] = await Promise.all([
-        apiFetch<FlashcardItem[]>(`/api/flashcards?due_only=true${qs}`),
-        apiFetch<FlashcardItem[]>(`/api/flashcards?due_only=false${qs}`),
-        apiFetch<FlashcardStats>("/api/flashcards/stats"),
-      ]);
-      setDueCards(due);
-      setAllCards(all);
-      setStats(st);
-      setFetching(false);
+      const tzOffset = new Date().getTimezoneOffset();
+      try {
+        const [due, all, st] = await Promise.all([
+          apiFetch<FlashcardItem[]>(`/api/flashcards?due_only=true${qs}`),
+          apiFetch<FlashcardItem[]>(`/api/flashcards?due_only=false${qs}`),
+          apiFetch<FlashcardStats>(`/api/flashcards/stats?tz_offset_minutes=${tzOffset}`),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        setDueCards(due);
+        setAllCards(all);
+        setStats(st);
+        if (!cId && user?.id) {
+          const prev = getViewCache<ReviewCache>(user.id, "review");
+          setViewCache<ReviewCache>(user.id, "review", {
+            courses: prev?.courses ?? [],
+            stats: st,
+            dueCards: due,
+            allCards: all,
+          });
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          hasLoadedOnceRef.current = true;
+          setFetching(false);
+          setFiltering(false);
+        }
+      }
     },
-    []
+    [user?.id]
   );
 
   useEffect(() => {
@@ -106,19 +209,100 @@ export default function ReviewPage() {
     apiFetch<CourseSummary[]>("/api/courses")
       .then((list) => {
         setCourses(list);
-        if (list.length > 0 && !newCourseId) {
-          setNewCourseId(list[0].id);
+        if (list.length > 0) {
+          setNewCourseId((prev) => prev || list[0].id);
         }
+        const prev = getViewCache<ReviewCache>(user.id, "review");
+        setViewCache<ReviewCache>(user.id, "review", {
+          courses: list,
+          stats: prev?.stats ?? null,
+          dueCards: prev?.dueCards ?? [],
+          allCards: prev?.allCards ?? [],
+        });
       })
       .catch(() => {});
-  }, [user, newCourseId]);
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
-    loadData(courseFilter);
+    const isSilentRefresh = !courseFilter && hasLoadedOnceRef.current;
+    loadData(courseFilter, isSilentRefresh);
   }, [user, courseFilter, loadData]);
 
+  useEffect(() => {
+    if (!user || fetching || courseFilter) return;
+    setViewCache<ReviewCache>(user.id, "review", {
+      courses,
+      stats,
+      dueCards,
+      allCards,
+    });
+  }, [user, fetching, courseFilter, courses, stats, dueCards, allCards]);
+
+  useEffect(() => {
+    return () => {
+      if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
+    };
+  }, []);
+
+  const isPracticeMode = practiceQueue !== null;
+  const activeCard = isPracticeMode ? practiceQueue[0] || null : dueCards[0] || null;
   const currentCard = dueCards[0] || null;
+
+  const filteredAllCards = useMemo(() => {
+    const term = cardSearch.trim().toLowerCase();
+    if (!term) return allCards;
+    return allCards.filter(
+      (c) =>
+        c.front.toLowerCase().includes(term) ||
+        c.back.toLowerCase().includes(term) ||
+        c.course_title.toLowerCase().includes(term) ||
+        (c.lesson_title || "").toLowerCase().includes(term)
+    );
+  }, [allCards, cardSearch]);
+
+  const nextDueLabel = useMemo(() => {
+    if (courseFilter) {
+      const nowMs = Date.now();
+      const future = allCards
+        .map((c) => c.due_at)
+        .filter((d) => new Date(d).getTime() > nowMs)
+        .sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+      return formatNextDueLabel(future[0] ?? null);
+    }
+    return formatNextDueLabel(stats?.next_due_at ?? null);
+  }, [courseFilter, allCards, stats?.next_due_at]);
+
+  function startScheduledSession() {
+    setPracticeQueue(null);
+    setSessionTotal(dueCards.length);
+    setSessionCompleted(0);
+    setSessionHits(0);
+    setSessionMisses(0);
+    setRevealed(false);
+    setSessionStarted(true);
+  }
+
+  function startFreePractice() {
+    if (allCards.length === 0) return;
+    setPracticeQueue([...allCards]);
+    setPracticeTotal(allCards.length);
+    setPracticeDone(0);
+    setRevealed(false);
+    setSessionStarted(true);
+    setMode("study");
+  }
+
+  const handlePracticeNext = useCallback((requeue: boolean) => {
+    setRevealed(false);
+    setPracticeQueue((prev) => {
+      if (!prev || prev.length === 0) return prev;
+      const [head, ...rest] = prev;
+      if (requeue) return [...rest, head];
+      setPracticeDone((d) => d + 1);
+      return rest;
+    });
+  }, []);
 
   const handleReview = useCallback(
     async (quality: 1 | 2 | 3 | 4) => {
@@ -126,6 +310,7 @@ export default function ReviewPage() {
       setSubmittingReview(true);
       try {
         const previousSnapshot = currentCard;
+        const wasReviewedTodayBefore = isSameLocalDay(previousSnapshot.last_reviewed_at);
         const updated = await apiFetch<FlashcardItem>(
           `/api/flashcards/${currentCard.id}/review`,
           {
@@ -133,8 +318,14 @@ export default function ReviewPage() {
             body: JSON.stringify({ quality }),
           }
         );
-        setLastReviewed({ card: previousSnapshot, quality });
+        setLastReviewed({ card: previousSnapshot, quality, wasReviewedTodayBefore });
         setRevealed(false);
+        if (quality === 1) {
+          setSessionMisses((m) => m + 1);
+        } else {
+          setSessionHits((h) => h + 1);
+          setSessionCompleted((c) => c + 1);
+        }
         window.dispatchEvent(new Event("trilha-flashcards-changed"));
         setDueCards((prev) => {
           const rest = prev.slice(1);
@@ -147,7 +338,15 @@ export default function ReviewPage() {
             ? {
                 ...prev,
                 due_count: quality === 1 ? prev.due_count : Math.max(0, prev.due_count - 1),
-                reviewed_today: prev.reviewed_today + 1,
+                reviewed_today: wasReviewedTodayBefore
+                  ? prev.reviewed_today
+                  : prev.reviewed_today + 1,
+                next_due_at:
+                  quality > 1 &&
+                  (!prev.next_due_at ||
+                    new Date(updated.due_at).getTime() < new Date(prev.next_due_at).getTime())
+                    ? updated.due_at
+                    : prev.next_due_at,
               }
             : prev
         );
@@ -175,12 +374,20 @@ export default function ReviewPage() {
       });
       setDueCards((list) => [restored, ...list.filter((c) => c.id !== restored.id)]);
       setAllCards((list) => list.map((c) => (c.id === restored.id ? restored : c)));
+      if (lastReviewed.quality === 1) {
+        setSessionMisses((m) => Math.max(0, m - 1));
+      } else {
+        setSessionHits((h) => Math.max(0, h - 1));
+        setSessionCompleted((c) => Math.max(0, c - 1));
+      }
       setStats((st) =>
         st
           ? {
               ...st,
               due_count: lastReviewed.quality === 1 ? st.due_count : st.due_count + 1,
-              reviewed_today: Math.max(0, st.reviewed_today - 1),
+              reviewed_today: lastReviewed.wasReviewedTodayBefore
+                ? st.reviewed_today
+                : Math.max(0, st.reviewed_today - 1),
             }
           : st
       );
@@ -210,6 +417,9 @@ export default function ReviewPage() {
       });
       setDueCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
       setAllCards((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setPracticeQueue((prev) =>
+        prev ? prev.map((c) => (c.id === updated.id ? updated : c)) : null
+      );
       setEditingCard(null);
     } finally {
       setSavingEdit(false);
@@ -222,9 +432,30 @@ export default function ReviewPage() {
     function onKeyDown(e: KeyboardEvent) {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (isPracticeMode) {
+        if (activeCard && e.code === "Space" && !revealed) {
+          e.preventDefault();
+          setRevealed(true);
+        } else if (activeCard && revealed && (e.key === "1" || e.key === "ArrowLeft")) {
+          e.preventDefault();
+          handlePracticeNext(true);
+        } else if (
+          activeCard &&
+          revealed &&
+          (e.key === "2" || e.key === "Enter" || e.key === "ArrowRight")
+        ) {
+          e.preventDefault();
+          handlePracticeNext(false);
+        }
+        return;
+      }
       if (!sessionStarted) {
         if (currentCard && (e.code === "Space" || e.key === "Enter")) {
           e.preventDefault();
+          setSessionTotal(dueCards.length);
+          setSessionCompleted(0);
+          setSessionHits(0);
+          setSessionMisses(0);
           setRevealed(false);
           setSessionStarted(true);
         }
@@ -245,14 +476,18 @@ export default function ReviewPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     mode,
+    isPracticeMode,
+    activeCard,
     sessionStarted,
     currentCard,
+    dueCards.length,
     revealed,
     showCreateModal,
     editingCard,
     lastReviewed,
     handleReview,
     handleUndoReview,
+    handlePracticeNext,
   ]);
 
   async function handleCreateCard(e: React.FormEvent) {
@@ -279,11 +514,27 @@ export default function ReviewPage() {
   }
 
   async function handleDeleteCard(cardId: string) {
+    if (confirmDeleteId !== cardId) {
+      setConfirmDeleteId(cardId);
+      if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
+      deleteConfirmTimerRef.current = setTimeout(() => setConfirmDeleteId(null), 3500);
+      return;
+    }
+    setConfirmDeleteId(null);
+    if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
+    const wasDue = dueCards.some((c) => c.id === cardId);
     await apiFetch(`/api/flashcards/${cardId}`, { method: "DELETE" });
     setDueCards((prev) => prev.filter((c) => c.id !== cardId));
     setAllCards((prev) => prev.filter((c) => c.id !== cardId));
+    setPracticeQueue((prev) => (prev ? prev.filter((c) => c.id !== cardId) : null));
     setStats((prev) =>
-      prev ? { ...prev, total_count: Math.max(0, prev.total_count - 1) } : prev
+      prev
+        ? {
+            ...prev,
+            total_count: Math.max(0, prev.total_count - 1),
+            due_count: wasDue ? Math.max(0, prev.due_count - 1) : prev.due_count,
+          }
+        : prev
     );
     window.dispatchEvent(new Event("trilha-flashcards-changed"));
   }
@@ -306,12 +557,9 @@ export default function ReviewPage() {
   if (loading || !user) return null;
 
   return (
-    <div className="mx-auto max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
+    <div className="mx-auto w-full max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
       {/* Header */}
-      <section
-        data-enter
-        className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between"
-      >
+      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="shrink-0 space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             {stats
@@ -329,6 +577,7 @@ export default function ReviewPage() {
             value={courseFilter}
             onChange={(e) => {
               setCourseFilter(e.target.value);
+              setPracticeQueue(null);
               setRevealed(false);
               setSessionStarted(false);
             }}
@@ -353,110 +602,171 @@ export default function ReviewPage() {
             Exportar Anki
           </button>
 
-          {courses.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowCreateModal(true)}
-              className="btn-primary shrink-0"
-            >
-              <Plus className="h-4 w-4" />
-              Novo card
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setShowCreateModal(true)}
+            disabled={courses.length === 0}
+            className="btn-primary shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Novo card
+          </button>
         </div>
       </section>
 
-      {/* Mode tabs */}
-      <div className="flex items-center gap-1.5" role="tablist">
-        <button
-          role="tab"
-          aria-selected={mode === "study"}
-          onClick={() => setMode("study")}
-          className={`min-h-[36px] rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
-            mode === "study"
-              ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-              : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-          }`}
-        >
-          Revisar agora ({dueCards.length})
-        </button>
-        <button
-          role="tab"
-          aria-selected={mode === "all"}
-          onClick={() => setMode("all")}
-          className={`min-h-[36px] rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
-            mode === "all"
-              ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-              : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-          }`}
-        >
-          Todos os cards ({allCards.length})
-        </button>
-      </div>
-
       {fetching ? (
-        <div className="surface-card h-72 animate-pulse" />
-      ) : mode === "study" ? (
-        currentCard ? (
-          !sessionStarted ? (
-            <div className="surface-card mx-auto flex max-w-xl flex-col items-center justify-center px-6 py-16 text-center">
-              <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-[12px] border border-[var(--p-accent)]/35 bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+        showSkeleton ? (
+          <div className="content-reveal space-y-6">
+            <div className="h-10 w-64 animate-pulse rounded-[10px] border border-[var(--p-border)] bg-[var(--p-surface)]" />
+            <div className="surface-card h-72 animate-pulse" />
+          </div>
+        ) : (
+          <div className="min-h-[340px]" aria-hidden="true" />
+        )
+      ) : (
+        <div
+          className={`${hadInitialCache ? "" : "content-reveal "}space-y-8 transition-opacity duration-150 ${
+            filtering ? "opacity-60" : "opacity-100"
+          }`}
+        >
+        {/* Mode tabs (mounted alongside loaded counts so pill width never jumps) */}
+        <SlidingTabs
+          ariaLabel="Modo de revisão"
+          value={mode}
+          onChange={setMode}
+          items={[
+            { key: "study", label: `Revisar agora (${dueCards.length})` },
+            { key: "all", label: `Todos os cards (${allCards.length})` },
+          ]}
+        />
+
+        {mode === "study" ? (
+        activeCard ? (
+          !sessionStarted && !isPracticeMode ? (
+            <SpotlightCard className="surface-card mx-auto flex max-w-xl flex-col items-center justify-center px-6 py-16 text-center">
+              <span className="relative z-10 mb-4 flex h-12 w-12 items-center justify-center rounded-[12px] border border-[var(--p-accent)]/35 bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
                 <Layers className="h-5 w-5" />
               </span>
-              <h2 className="text-xl font-medium text-white">
-                {dueCards.length} {dueCards.length === 1 ? "card pronto" : "cards prontos"} para revisão
+              <h2 className="relative z-10 text-xl font-medium text-white">
+                <CountUp
+                  to={dueCards.length}
+                  animateOnMount={!hadInitialCache}
+                  className="font-mono-num"
+                />{" "}
+                {dueCards.length === 1 ? "card pronto" : "cards prontos"} para revisão
               </h2>
-              <p className="mt-2 max-w-md text-sm text-[var(--p-muted)]">
+              <p className="relative z-10 mt-2 max-w-md text-sm text-[var(--p-muted)]">
                 Use <span className="font-mono-num text-white/85">Espaço</span> para virar o card e{" "}
                 <span className="font-mono-num text-white/85">1–4</span> para avaliar sua memória.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setRevealed(false);
-                  setSessionStarted(true);
-                }}
-                className="btn-primary mt-6 px-6"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                Iniciar revisão
-              </button>
-            </div>
+              <div className="relative z-10 mt-6 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={startScheduledSession}
+                  className="btn-primary px-6"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  Iniciar revisão
+                </button>
+                {allCards.length > dueCards.length && (
+                  <button
+                    type="button"
+                    onClick={startFreePractice}
+                    title="Pratique todos os cards sem alterar o agendamento SM-2"
+                    className="btn-secondary text-xs"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                    Prática livre ({allCards.length})
+                  </button>
+                )}
+              </div>
+            </SpotlightCard>
           ) : (
           <div className="mx-auto max-w-2xl space-y-5">
+            {/* Session progress bar */}
+            {(() => {
+              const total = isPracticeMode ? practiceTotal : Math.max(sessionTotal, dueCards.length + sessionCompleted);
+              const done = isPracticeMode ? practiceDone : sessionCompleted;
+              const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+              return (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2">
+                      {isPracticeMode ? (
+                        <span className="inline-flex items-center gap-1 rounded-[5px] border border-sky-400/35 bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                          <Sparkles className="h-3 w-3" />
+                          Modo livre · não altera o SM-2
+                        </span>
+                      ) : (
+                        <span className="font-mono-num text-[var(--p-muted)]">
+                          Progresso da sessão
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono-num text-[var(--p-muted)]">
+                        <span className="text-white">{done}</span>/{total} ({pct}%)
+                      </span>
+                      {isPracticeMode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPracticeQueue(null);
+                            setSessionStarted(false);
+                            setRevealed(false);
+                          }}
+                          className="text-[11px] text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+                        >
+                          Sair do modo livre
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ease-out ${
+                        isPracticeMode ? "bg-sky-400" : "bg-[var(--p-accent)]"
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="surface-card overflow-hidden">
               {/* Card metadata header */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.015] px-5 py-3 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium text-[var(--p-accent)]">
-                    {currentCard.course_title}
+                    {activeCard.course_title}
                   </span>
-                  {currentCard.lesson_title && (
+                  {activeCard.lesson_title && (
                     <>
                       <span className="text-[var(--p-muted)]">/</span>
-                      <span className="truncate text-white/75">{currentCard.lesson_title}</span>
+                      <span className="truncate text-white/75">{activeCard.lesson_title}</span>
                     </>
                   )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {currentCard.lesson_id && (
+                  {activeCard.lesson_id && (
                     <Link
-                      href={`/courses/${currentCard.course_id}?lesson=${currentCard.lesson_id}${
-                        currentCard.timestamp_seconds ? `&t=${currentCard.timestamp_seconds}` : ""
+                      href={`/courses/${activeCard.course_id}?lesson=${activeCard.lesson_id}${
+                        activeCard.timestamp_seconds ? `&t=${activeCard.timestamp_seconds}` : ""
                       }&play=1`}
                       className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2 py-0.5 text-[11px] text-white/80 transition hover:border-[var(--p-accent)]/50 hover:text-[var(--p-accent)]"
                     >
                       <Clock className="h-3 w-3" />
-                      {currentCard.timestamp_seconds
-                        ? `Ver na aula (${formatDuration(currentCard.timestamp_seconds)})`
+                      {activeCard.timestamp_seconds
+                        ? `Ver na aula (${formatDuration(activeCard.timestamp_seconds)})`
                         : "Ver na aula"}
                       <ArrowUpRight className="h-3 w-3" />
                     </Link>
                   )}
                   <button
                     type="button"
-                    onClick={() => openEditModal(currentCard)}
+                    onClick={() => openEditModal(activeCard)}
                     aria-label="Editar este flashcard"
                     title="Editar card"
                     className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
@@ -472,69 +782,100 @@ export default function ReviewPage() {
                   Frente
                 </p>
                 <div className="text-base">
-                  <MarkdownText content={currentCard.front} />
+                  <MarkdownText content={activeCard.front} />
                 </div>
               </div>
 
               {/* Back (when revealed) */}
               {revealed && (
-                <div className="border-t border-dashed border-[var(--p-border)] bg-white/[0.02] p-6 sm:p-8">
+                <div className="content-reveal border-t border-dashed border-[var(--p-border)] bg-white/[0.02] p-6 sm:p-8">
                   <p className="font-mono-num mb-3 text-[10px] uppercase tracking-wider text-[var(--p-accent)]">
                     Resposta
                   </p>
-                  <MarkdownText content={currentCard.back} />
+                  <MarkdownText content={activeCard.back} />
                 </div>
               )}
 
               {/* Action Footer */}
-              <div className="border-t border-[var(--p-border)] bg-[var(--p-bg)] p-4">
-                {!revealed ? (
-                  <button
-                    type="button"
-                    onClick={() => setRevealed(true)}
-                    className="btn-primary w-full"
-                  >
-                    Mostrar resposta
-                    <span className="font-mono-num ml-1 rounded bg-black/15 px-1.5 py-0.5 text-[10px]">
-                      Espaço
-                    </span>
-                  </button>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {(
-                      [
-                        { q: 1 as const, label: "Errei", key: "1", cls: "border-red-400/35 bg-red-500/10 text-red-300 hover:bg-red-500/20" },
-                        { q: 2 as const, label: "Difícil", key: "2", cls: "border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20" },
-                        { q: 3 as const, label: "Bom", key: "3", cls: "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)] hover:bg-[var(--p-accent)]/22" },
-                        { q: 4 as const, label: "Fácil", key: "4", cls: "border-sky-400/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20" },
-                      ]
-                    ).map((opt) => (
+              <ClickSpark sparkColor="#dafa9c" sparkSize={8} sparkRadius={16} sparkCount={8}>
+                <div className="border-t border-[var(--p-border)] bg-[var(--p-bg)] p-4">
+                  {!revealed ? (
+                    <button
+                      type="button"
+                      onClick={() => setRevealed(true)}
+                      className="btn-primary w-full"
+                    >
+                      Mostrar resposta
+                      <span className="font-mono-num ml-1 rounded bg-black/15 px-1.5 py-0.5 text-[10px]">
+                        Espaço
+                      </span>
+                    </button>
+                  ) : isPracticeMode ? (
+                    <div className="grid grid-cols-2 gap-2">
                       <button
-                        key={opt.q}
                         type="button"
-                        disabled={submittingReview}
-                        onClick={() => handleReview(opt.q)}
-                        className={`flex flex-col items-center justify-center rounded-[8px] border py-2.5 transition cursor-pointer disabled:opacity-50 ${opt.cls}`}
+                        onClick={() => handlePracticeNext(true)}
+                        className="flex flex-col items-center justify-center rounded-[8px] border border-amber-400/35 bg-amber-500/10 py-2.5 text-amber-200 transition hover:bg-amber-500/20 cursor-pointer"
                       >
                         <span className="text-xs font-semibold">
-                          {opt.label}{" "}
-                          <span className="font-mono-num opacity-60">({opt.key})</span>
+                          Rever depois <span className="font-mono-num opacity-60">(1)</span>
                         </span>
                         <span className="font-mono-num mt-0.5 text-[10px] opacity-75">
-                          {previewNextInterval(currentCard, opt.q)}
+                          Volta no fim da fila
                         </span>
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => handlePracticeNext(false)}
+                        className="flex flex-col items-center justify-center rounded-[8px] border border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 py-2.5 text-[var(--p-accent)] transition hover:bg-[var(--p-accent)]/22 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold">
+                          Próximo card <ArrowRight className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="font-mono-num mt-0.5 text-[10px] opacity-75">
+                          Enter / 2
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {(
+                        [
+                          { q: 1 as const, label: "Errei", key: "1", cls: "border-red-400/35 bg-red-500/10 text-red-300 hover:bg-red-500/20" },
+                          { q: 2 as const, label: "Difícil", key: "2", cls: "border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20" },
+                          { q: 3 as const, label: "Bom", key: "3", cls: "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)] hover:bg-[var(--p-accent)]/22" },
+                          { q: 4 as const, label: "Fácil", key: "4", cls: "border-sky-400/35 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20" },
+                        ]
+                      ).map((opt) => (
+                        <button
+                          key={opt.q}
+                          type="button"
+                          disabled={submittingReview}
+                          onClick={() => handleReview(opt.q)}
+                          className={`flex flex-col items-center justify-center rounded-[8px] border py-2.5 transition cursor-pointer disabled:opacity-50 ${opt.cls}`}
+                        >
+                          <span className="text-xs font-semibold">
+                            {opt.label}{" "}
+                            <span className="font-mono-num opacity-60">({opt.key})</span>
+                          </span>
+                          <span className="font-mono-num mt-0.5 text-[10px] opacity-75">
+                            {previewNextInterval(activeCard, opt.q)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </ClickSpark>
             </div>
 
             <div className="flex items-center justify-between gap-3">
               <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
-                Restam {dueCards.length} {dueCards.length === 1 ? "card" : "cards"} nesta fila
+                {isPracticeMode
+                  ? `Restam ${practiceQueue.length} ${practiceQueue.length === 1 ? "card" : "cards"} na prática livre`
+                  : `Restam ${dueCards.length} ${dueCards.length === 1 ? "card" : "cards"} nesta fila`}
               </p>
-              {lastReviewed && (
+              {!isPracticeMode && lastReviewed && (
                 <button
                   type="button"
                   onClick={handleUndoReview}
@@ -559,17 +900,51 @@ export default function ReviewPage() {
               )}
             </span>
             <h2 className="text-base font-medium text-white">
-              {allCards.length > 0
-                ? "Tudo revisado por hoje!"
-                : "Nenhum flashcard criado ainda"}
+              {isPracticeMode
+                ? "Prática livre concluída!"
+                : allCards.length > 0
+                  ? "Tudo revisado por hoje!"
+                  : "Nenhum flashcard criado ainda"}
             </h2>
             <p className="mt-1.5 max-w-md text-sm text-[var(--p-muted)]">
-              {allCards.length > 0
-                ? "Seus cards voltarão automaticamente na data ideal pela repetição espaçada."
-                : "Crie flashcards enquanto assiste às aulas (na aba Flashcards) ou clique em Novo card acima."}
+              {isPracticeMode
+                ? `Você passou por ${practiceDone} ${practiceDone === 1 ? "card" : "cards"} sem alterar o agendamento SM-2.`
+                : allCards.length > 0
+                  ? nextDueLabel
+                    ? `Próxima revisão prevista ${nextDueLabel}.`
+                    : "Seus cards voltarão automaticamente na data ideal pela repetição espaçada."
+                  : "Crie flashcards enquanto assiste às aulas (na aba Flashcards) ou clique em Novo card acima."}
             </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              {lastReviewed && (
+
+            {!isPracticeMode && sessionCompleted > 0 && (
+              <div className="font-mono-num mt-4 inline-flex flex-wrap items-center justify-center gap-2 rounded-[8px] border border-[var(--p-accent)]/25 bg-[var(--p-accent)]/[0.08] px-3.5 py-1.5 text-xs text-[var(--p-accent)]">
+                <span>
+                  {sessionCompleted} {sessionCompleted === 1 ? "card concluído" : "cards concluídos"}
+                </span>
+                <span>·</span>
+                <span>
+                  {Math.round(
+                    (sessionHits / Math.max(1, sessionHits + sessionMisses)) * 100
+                  )}
+                  % de acerto
+                </span>
+              </div>
+            )}
+
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              {isPracticeMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPracticeQueue(null);
+                    setSessionStarted(false);
+                  }}
+                  className="btn-secondary text-xs"
+                >
+                  Voltar à revisão
+                </button>
+              )}
+              {!isPracticeMode && lastReviewed && (
                 <button
                   type="button"
                   onClick={handleUndoReview}
@@ -583,7 +958,20 @@ export default function ReviewPage() {
               {allCards.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setMode("all")}
+                  onClick={startFreePractice}
+                  className="btn-primary text-xs"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  {isPracticeMode ? "Praticar novamente" : `Prática livre (${allCards.length})`}
+                </button>
+              )}
+              {allCards.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPracticeQueue(null);
+                    setMode("all");
+                  }}
                   className="btn-secondary text-xs"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -601,10 +989,41 @@ export default function ReviewPage() {
           <h2 className="text-base font-medium text-white">Nenhum flashcard encontrado</h2>
         </div>
       ) : (
-        <div className="space-y-3">
-          {allCards.map((card) => {
+        <div className="space-y-4">
+          <div className="relative w-full sm:max-w-sm">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--p-muted)]" />
+            <input
+              type="search"
+              aria-label="Buscar nos flashcards"
+              value={cardSearch}
+              onChange={(e) => setCardSearch(e.target.value)}
+              placeholder="Buscar na frente, verso ou aula..."
+              className="field-input !pl-10 !pr-9"
+            />
+            {cardSearch && (
+              <button
+                type="button"
+                onClick={() => setCardSearch("")}
+                aria-label="Limpar busca"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--p-muted)] hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {filteredAllCards.length === 0 ? (
+            <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
+              <p className="text-sm text-[var(--p-muted)]">
+                Nenhum flashcard corresponde a &ldquo;{cardSearch}&rdquo;.
+              </p>
+            </div>
+          ) : (
+          <div className="space-y-3">
+          {filteredAllCards.map((card) => {
             const isDue = new Date(card.due_at).getTime() <= Date.now();
             const isAnswerOpen = Boolean(revealedCardIds[card.id]);
+            const isConfirmingDelete = confirmDeleteId === card.id;
             return (
               <article key={card.id} className="surface-card group p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--p-border)] pb-3 text-xs">
@@ -655,11 +1074,16 @@ export default function ReviewPage() {
                     <button
                       type="button"
                       onClick={() => handleDeleteCard(card.id)}
-                      aria-label="Excluir flashcard"
-                      title="Excluir"
-                      className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:text-red-400 cursor-pointer"
+                      aria-label={isConfirmingDelete ? "Confirmar exclusão do flashcard" : "Excluir flashcard"}
+                      title={isConfirmingDelete ? "Clique novamente para excluir" : "Excluir"}
+                      className={`inline-flex items-center gap-1 rounded-[6px] px-1.5 py-1 text-[11px] transition cursor-pointer ${
+                        isConfirmingDelete
+                          ? "border border-red-400/40 bg-red-500/15 font-medium text-red-300"
+                          : "text-[var(--p-muted)] hover:text-red-400"
+                      }`}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
+                      {isConfirmingDelete && <span>Confirmar?</span>}
                     </button>
                   </div>
                 </div>
@@ -671,7 +1095,7 @@ export default function ReviewPage() {
                     <MarkdownText content={card.front} />
                   </div>
                   {isAnswerOpen && (
-                    <div className="border-t border-dashed border-[var(--p-border)] pt-3">
+                    <div className="content-reveal border-t border-dashed border-[var(--p-border)] pt-3">
                       <p className="font-mono-num mb-1 text-[10px] uppercase tracking-wider text-[var(--p-accent)]">
                         Resposta
                       </p>
@@ -682,23 +1106,24 @@ export default function ReviewPage() {
               </article>
             );
           })}
+          </div>
+          )}
+        </div>
+      )}
         </div>
       )}
 
       {/* Edit Flashcard Modal */}
-      {editingCard && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Editar flashcard"
-          onClick={() => !savingEdit && setEditingCard(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      <AnimatedModal
+        open={Boolean(editingCard)}
+        canClose={!savingEdit}
+        onClose={() => setEditingCard(null)}
+        ariaLabel="Editar flashcard"
+      >
+        <form
+          onSubmit={handleSaveEdit}
+          className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
         >
-          <form
-            onSubmit={handleSaveEdit}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
-          >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-medium text-white">Editar flashcard</h2>
               <button
@@ -779,23 +1204,19 @@ export default function ReviewPage() {
               </div>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
 
       {/* Create Flashcard Modal */}
-      {showCreateModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Criar flashcard"
-          onClick={() => !creating && setShowCreateModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      <AnimatedModal
+        open={showCreateModal}
+        canClose={!creating}
+        onClose={() => setShowCreateModal(false)}
+        ariaLabel="Criar flashcard"
+      >
+        <form
+          onSubmit={handleCreateCard}
+          className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
         >
-          <form
-            onSubmit={handleCreateCard}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
-          >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-medium text-white">Novo flashcard</h2>
               <button
@@ -887,8 +1308,7 @@ export default function ReviewPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
     </div>
   );
 }

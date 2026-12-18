@@ -6,8 +6,6 @@ import { useParams, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Check,
-  ChevronDown,
-  ChevronRight,
   Download,
   ExternalLink,
   FileText,
@@ -35,6 +33,7 @@ import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { NotesPanel } from "@/components/NotesPanel";
 import { FlashcardsPanel } from "@/components/FlashcardsPanel";
 import { RichDescription } from "@/components/RichDescription";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatBytes, formatDuration, formatHumanDuration } from "@/lib/format";
 
 export default function CoursePlayerPage() {
@@ -43,6 +42,7 @@ export default function CoursePlayerPage() {
   const { user } = useAuth();
 
   const [course, setCourse] = useState<CourseDetail | null>(null);
+  const showCourseSpinner = useDelayedLoading(!course, 160);
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [collapsedModules, setCollapsedModules] = useState<Record<string, boolean>>({});
 
@@ -353,8 +353,10 @@ export default function CoursePlayerPage() {
 
   if (!course) {
     return (
-      <div className="flex min-h-[60vh] items-center justify-center">
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--p-accent)] border-t-transparent" />
+      <div className="flex min-h-[60vh] w-full items-center justify-center">
+        {showCourseSpinner && (
+          <div className="content-reveal h-5 w-5 animate-spin rounded-full border-2 border-[var(--p-accent)] border-t-transparent" />
+        )}
       </div>
     );
   }
@@ -461,7 +463,7 @@ export default function CoursePlayerPage() {
   );
 
   return (
-    <div className="mx-auto max-w-[1360px] px-5 py-7 sm:px-8">
+    <div className="content-reveal mx-auto w-full max-w-[1360px] px-5 py-7 sm:px-8">
       {/* Header */}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[var(--p-border)] pb-5">
         <div className="min-w-0 space-y-1.5">
@@ -720,6 +722,7 @@ export default function CoursePlayerPage() {
             activeLesson.youtube_video_id ? (
               <YouTubePlayer
                 courseId={course.id}
+                courseTitle={course.title}
                 lesson={activeLesson}
                 autoStart={autoStartVideo}
                 initialTimeSeconds={initialTimeSeconds}
@@ -745,6 +748,7 @@ export default function CoursePlayerPage() {
             ) : (
               <VideoPlayer
                 courseId={course.id}
+                courseTitle={course.title}
                 lesson={activeLesson}
                 autoStart={autoStartVideo}
                 initialTimeSeconds={initialTimeSeconds}
@@ -780,6 +784,7 @@ export default function CoursePlayerPage() {
                     activeLesson.youtube_video_id ? (
                       <YouTubePlayer
                         courseId={course.id}
+                        courseTitle={course.title}
                         lesson={activeLesson}
                         autoStart={autoStartVideo}
                         initialTimeSeconds={initialTimeSeconds}
@@ -805,6 +810,7 @@ export default function CoursePlayerPage() {
                     ) : (
                       <VideoPlayer
                         courseId={course.id}
+                        courseTitle={course.title}
                         lesson={activeLesson}
                         autoStart={autoStartVideo}
                         initialTimeSeconds={initialTimeSeconds}
@@ -981,13 +987,16 @@ export default function CoursePlayerPage() {
             <div className="flex-1 divide-y divide-[var(--p-border)] overflow-y-auto">
               {filteredModules.map((mod) => {
                 const collapsed = !!collapsedModules[mod.id];
+                const isOpen = !collapsed;
                 return (
-                  <div key={mod.id}>
+                  <div key={mod.id} className="t-acc" data-open={isOpen ? "true" : "false"}>
                     <button
+                      type="button"
+                      aria-expanded={isOpen}
                       onClick={() =>
                         setCollapsedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))
                       }
-                      className="flex w-full items-center justify-between bg-white/[0.02] px-4 py-3.5 text-left transition hover:bg-white/[0.05]"
+                      className="t-acc-head flex w-full items-center justify-between bg-white/[0.02] px-4 py-3.5 text-left transition hover:bg-white/[0.05] cursor-pointer"
                     >
                       <div className="min-w-0 pr-2">
                         <p className="truncate text-xs font-semibold text-white">{mod.title}</p>
@@ -995,15 +1004,15 @@ export default function CoursePlayerPage() {
                           {mod.completed_lessons}/{mod.total_lessons} aulas
                         </p>
                       </div>
-                      {collapsed ? (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--p-muted)]" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--p-muted)]" />
-                      )}
+                      <span className="t-acc-chevron shrink-0 text-[var(--p-muted)]" aria-hidden="true">
+                        <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M4 6.5L8 10.5L12 6.5" />
+                        </svg>
+                      </span>
                     </button>
 
-                    {!collapsed && (
-                      <div className="divide-y divide-white/[0.05]">
+                    <div className="t-acc-panel">
+                      <div className="t-acc-panel-inner divide-y divide-white/[0.05]">
                         {mod.lessons.map((lesson) => {
                           const isActive = lesson.id === activeLessonId;
                           return (
@@ -1057,7 +1066,7 @@ export default function CoursePlayerPage() {
                           );
                         })}
                       </div>
-                    )}
+                    </div>
                   </div>
                 );
               })}

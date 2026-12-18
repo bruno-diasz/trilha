@@ -1,12 +1,15 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_admin
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.models import Course, Module, TelegramConfig, User
 from app.schemas import (
     ImportCourseRequest,
+    ImportJobStartResponse,
     ImportResultResponse,
     TelegramConfigRequest,
     TelegramDialogOut,
@@ -14,10 +17,12 @@ from app.schemas import (
     TelegramStatusResponse,
     TelegramVerifyCodeRequest,
 )
+from app.services.import_jobs import import_job_manager
 from app.services.importer import import_or_sync_course
 from app.services.telegram_client import telegram_manager
 
 router = APIRouter(prefix="/api/telegram", tags=["telegram"])
+_bg_import_tasks: set[asyncio.Task] = set()
 
 
 @router.get("/status", response_model=TelegramStatusResponse)
@@ -146,6 +151,47 @@ async def get_dialog_photo(
         media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@router.post("/import/start", response_model=ImportJobStartResponse)
+async def start_import_course(
+    body: ImportCourseRequest,
+    _: User = Depends(require_admin),
+):
+    job = import_job_manager.create(
+        source="telegram",
+        initial_log=f"Iniciando importação do Telegram (chat {body.chat_id})...",
+    )
+
+    async def _run() -> None:
+        async with AsyncSessionLocal() as db:
+            try:
+                res = await import_or_sync_course(
+                    db,
+                    chat_id=body.chat_id,
+                    custom_title=body.custom_title,
+                    description=body.description,
+                    is_restricted=body.is_restricted,
+                    allowed_user_ids=body.allowed_user_ids,
+                    target_course_id=body.target_course_id,
+                    module_title=body.module_title,
+                    progress_cb=job.update,
+                )
+                job.complete(
+                    res,
+                    message=(
+                        f"Concluído: \"{res['title']}\" — {res['modules_created']} módulo(s), "
+                        f"{res['lessons_added']} aula(s) e {res['attachments_added']} anexo(s)."
+                    ),
+                )
+            except Exception as exc:
+                await db.rollback()
+                job.fail(str(exc))
+
+    task = asyncio.create_task(_run())
+    _bg_import_tasks.add(task)
+    task.add_done_callback(_bg_import_tasks.discard)
+    return ImportJobStartResponse(job_id=job.id)
 
 
 @router.post("/import", response_model=ImportResultResponse)

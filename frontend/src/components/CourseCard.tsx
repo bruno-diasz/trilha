@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Bookmark, Check, Clock, Play } from "lucide-react";
 import { CourseSummary, mediaUrl } from "@/lib/api";
 import { formatHumanDuration } from "@/lib/format";
+import { SpotlightCard } from "@/components/reactbits/SpotlightCard";
 
 interface CourseCardProps {
   course: CourseSummary;
@@ -29,9 +30,9 @@ export function CourseCard({
       : 0;
 
   return (
-    <div className="card-interactive group flex flex-col overflow-hidden">
+    <SpotlightCard className="card-interactive group flex flex-col">
       {/* Thumbnail: Play button goes straight to video playing */}
-      <div className="relative aspect-video w-full overflow-hidden bg-[#141414]">
+      <div className="relative z-10 aspect-video w-full overflow-hidden bg-[#141414]">
         <Link href={gridHref} className="block h-full w-full" aria-label={`Ver grade de ${course.title}`}>
           {cover ? (
             <img
@@ -90,7 +91,7 @@ export function CourseCard({
       </div>
 
       {/* Card body */}
-      <div className="flex flex-1 flex-col p-5">
+      <div className="relative z-10 flex flex-1 flex-col p-5">
         <Link href={gridHref} className="block">
           <h3 className="line-clamp-2 text-[15px] font-medium leading-snug text-white transition-colors group-hover:text-[var(--p-accent)]">
             {course.title}
@@ -134,6 +135,6 @@ export function CourseCard({
           </div>
         </div>
       </div>
-    </div>
+    </SpotlightCard>
   );
 }

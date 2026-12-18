@@ -29,6 +29,7 @@ import {
 import { API_BASE, apiFetch, getToken, Lesson, lessonStreamUrl } from "@/lib/api";
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatDuration } from "@/lib/format";
+import { setWatchingActivity } from "@/lib/presence";
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
@@ -42,6 +43,7 @@ export interface TimelineMarker {
 
 interface VideoPlayerProps {
   courseId?: string;
+  courseTitle?: string;
   lesson: Lesson;
   autoStart?: boolean;
   initialTimeSeconds?: number | null;
@@ -62,6 +64,7 @@ interface VideoPlayerProps {
 
 export function VideoPlayer({
   courseId,
+  courseTitle,
   lesson,
   autoStart = false,
   initialTimeSeconds = null,
@@ -91,6 +94,30 @@ export function VideoPlayer({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+
+  useEffect(() => {
+    if (!isPlaying) {
+      setWatchingActivity(null, true);
+      return;
+    }
+    setWatchingActivity(
+      {
+        course_id: courseId || lesson.course_id,
+        course_title: courseTitle,
+        lesson_id: lesson.id,
+        lesson_title: lesson.title,
+        lesson_code: lesson.lesson_code,
+        is_playing: true,
+      },
+      true
+    );
+  }, [courseId, courseTitle, lesson.course_id, lesson.id, lesson.title, lesson.lesson_code, isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      setWatchingActivity(null, true);
+    };
+  }, []);
   const [duration, setDuration] = useState(lesson.duration_seconds || 0);
   const [bufferedPercent, setBufferedPercent] = useState(0);
   const [hoverTime, setHoverTime] = useState<number | null>(null);

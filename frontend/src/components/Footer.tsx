@@ -2,7 +2,7 @@
 
 export function Footer() {
   return (
-    <footer className="mt-auto border-t border-[var(--p-border)]/70 py-5">
+    <footer className="mt-auto w-full border-t border-[var(--p-border)]/70 py-5">
       <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-2 px-5 text-[11px] text-[var(--p-muted)] sm:px-8">
         <span>
           Trilha · Desenvolvido por{" "}

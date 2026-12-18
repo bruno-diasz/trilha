@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -41,87 +41,117 @@ def _to_out(card: Flashcard) -> FlashcardOut:
     )
 
 
+def _compute_sm2_intervals(ef: float, reps: int, interval: int) -> tuple[int, int, int]:
+    """
+    Compute (hard_days, good_days, easy_days) guaranteeing strict ascending order:
+    Again (relearn now) < Hard < Good < Easy, with no stuck intervals.
+    """
+    if reps == 0:
+        hard = 1
+        good = 2
+        easy = 4
+        return hard, good, easy
+
+    if reps == 1:
+        good = max(3, round(max(interval, 1) * ef))
+    else:
+        good = max(interval + 1, round(max(interval, 1) * ef))
+
+    hard = max(interval + 1 if interval >= 1 else 1, round(max(interval, 1) * 1.2))
+    if hard >= good:
+        hard = max(1, good - 1)
+
+    easy = max(good + 1, round(max(interval, 1) * ef * 1.3))
+    return hard, good, easy
+
+
 def _apply_sm2(card: Flashcard, quality: int, now: datetime) -> None:
     """
-    Simplified SM-2 spaced repetition update:
-      1 = Errei (Again): reset reps, re-show in 10 minutes
-      2 = Difícil (Hard): gentle interval bump, slight ease penalty
-      3 = Bom (Good): standard SM-2 progression (1d -> 3d -> interval * ease)
-      4 = Fácil (Easy): accelerated interval + ease bonus
+    SM-2 spaced repetition update with monotonic intervals:
+      1 = Errei (Again): reset reps, stays immediately due for relearning in session
+      2 = Difícil (Hard): gentle progression < Good, slight ease penalty
+      3 = Bom (Good): standard SM-2 progression (2d -> 3d+ -> interval * ease)
+      4 = Fácil (Easy): strictly longer than Good + ease bonus
     """
     ef = card.ease_factor or 2.5
     reps = card.repetitions or 0
     interval = card.interval_days or 0
+    hard_days, good_days, easy_days = _compute_sm2_intervals(ef, reps, interval)
 
     if quality == 1:
         card.repetitions = 0
         card.interval_days = 0
         card.ease_factor = max(1.3, ef - 0.2)
-        card.due_at = now + timedelta(minutes=10)
+        card.due_at = now
     elif quality == 2:
-        next_interval = 1 if interval == 0 else max(1, round(interval * 1.2))
         card.repetitions = max(1, reps)
-        card.interval_days = next_interval
+        card.interval_days = hard_days
         card.ease_factor = max(1.3, ef - 0.15)
-        card.due_at = now + timedelta(days=next_interval)
+        card.due_at = now + timedelta(days=hard_days)
     elif quality == 3:
-        if reps == 0:
-            next_interval = 1
-        elif reps == 1:
-            next_interval = 3
-        else:
-            next_interval = max(1, round(interval * ef))
         card.repetitions = reps + 1
-        card.interval_days = next_interval
+        card.interval_days = good_days
         card.ease_factor = ef
-        card.due_at = now + timedelta(days=next_interval)
+        card.due_at = now + timedelta(days=good_days)
     else:  # quality == 4 (Easy)
-        if reps == 0:
-            next_interval = 4
-        else:
-            next_interval = max(2, round(interval * ef * 1.3))
         card.repetitions = reps + 1
-        card.interval_days = next_interval
+        card.interval_days = easy_days
         card.ease_factor = min(3.0, ef + 0.15)
-        card.due_at = now + timedelta(days=next_interval)
+        card.due_at = now + timedelta(days=easy_days)
 
     card.last_reviewed_at = now
 
 
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 @router.get("/stats", response_model=FlashcardStatsOut)
 async def flashcard_stats(
+    tz_offset_minutes: int = Query(default=0, ge=-840, le=840),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
-    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    local_now = now - timedelta(minutes=tz_offset_minutes)
+    local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_of_day = local_start + timedelta(minutes=tz_offset_minutes)
 
-    total = (
-        await db.execute(select(func.count(Flashcard.id)).where(Flashcard.user_id == current_user.id))
-    ).scalar_one()
-
-    due = (
+    cards = (
         await db.execute(
-            select(func.count(Flashcard.id)).where(
-                Flashcard.user_id == current_user.id,
-                Flashcard.due_at <= now,
-            )
+            select(Flashcard)
+            .join(Course, Flashcard.course_id == Course.id)
+            .options(selectinload(Flashcard.course).selectinload(Course.allowed_users))
+            .where(Flashcard.user_id == current_user.id)
         )
-    ).scalar_one()
+    ).scalars().all()
 
-    reviewed_today = (
-        await db.execute(
-            select(func.count(Flashcard.id)).where(
-                Flashcard.user_id == current_user.id,
-                Flashcard.last_reviewed_at >= start_of_day,
-            )
-        )
-    ).scalar_one()
+    accessible = [c for c in cards if c.course and user_can_access_course(c.course, current_user)]
+    total = len(accessible)
+    due = 0
+    reviewed_today = 0
+    next_due_at: Optional[datetime] = None
+
+    for c in accessible:
+        due_dt = _as_utc(c.due_at)
+        last_dt = _as_utc(c.last_reviewed_at)
+        if due_dt is not None:
+            if due_dt <= now:
+                due += 1
+            elif next_due_at is None or due_dt < next_due_at:
+                next_due_at = due_dt
+        if last_dt is not None and last_dt >= start_of_day:
+            reviewed_today += 1
 
     return FlashcardStatsOut(
-        due_count=int(due),
-        total_count=int(total),
-        reviewed_today=int(reviewed_today),
+        due_count=due,
+        total_count=total,
+        reviewed_today=reviewed_today,
+        next_due_at=next_due_at,
     )
 
 
@@ -135,7 +165,11 @@ async def list_flashcards(
 ):
     stmt = (
         select(Flashcard)
-        .options(selectinload(Flashcard.course), selectinload(Flashcard.lesson))
+        .join(Course, Flashcard.course_id == Course.id)
+        .options(
+            selectinload(Flashcard.course).selectinload(Course.allowed_users),
+            selectinload(Flashcard.lesson),
+        )
         .where(Flashcard.user_id == current_user.id)
     )
     if course_id:
@@ -147,7 +181,7 @@ async def list_flashcards(
 
     stmt = stmt.order_by(Flashcard.due_at.asc(), Flashcard.created_at.desc())
     cards = (await db.execute(stmt)).scalars().all()
-    return [_to_out(c) for c in cards]
+    return [_to_out(c) for c in cards if c.course and user_can_access_course(c.course, current_user)]
 
 
 @router.post("", response_model=FlashcardOut, status_code=status.HTTP_201_CREATED)

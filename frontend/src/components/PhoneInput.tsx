@@ -97,7 +97,7 @@ export function PhoneInput({ value, onChange, required, disabled }: PhoneInputPr
         value={country.code}
         disabled={disabled}
         onChange={(e) => handleCountryChange(e.target.value)}
-        className="font-mono-num shrink-0 cursor-pointer border-r border-[var(--p-border)] bg-[var(--p-surface)] px-2.5 text-xs text-white outline-none disabled:opacity-50"
+        className="font-mono-num shrink-0 cursor-pointer border-r border-[var(--p-border)] bg-[var(--p-surface)] pl-2.5 pr-7 text-xs text-white outline-none disabled:opacity-50"
       >
         {COUNTRIES.map((c) => (
           <option key={c.code} value={c.code} className="bg-[#1a1a1a] text-white">

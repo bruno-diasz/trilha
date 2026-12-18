@@ -8,7 +8,13 @@ from app.auth import get_current_user, require_admin
 from app.config import settings
 from app.database import get_db
 from app.models import AppSettings, Lesson, User
-from app.schemas import AppSettingsOut, AppSettingsUpdateRequest, StorageStatsOut
+from app.schemas import (
+    AppSettingsOut,
+    AppSettingsUpdateRequest,
+    ImportJobStatusOut,
+    StorageStatsOut,
+)
+from app.services.import_jobs import import_job_manager
 from app.services.streaming import clear_chunk_cache, dir_size_bytes
 
 router = APIRouter(tags=["admin"])
@@ -45,6 +51,17 @@ async def update_app_settings(
     await db.commit()
     await db.refresh(cfg)
     return AppSettingsOut.model_validate(cfg)
+
+
+@router.get("/api/admin/import-jobs/{job_id}", response_model=ImportJobStatusOut)
+async def get_import_job_status(
+    job_id: str,
+    _: User = Depends(require_admin),
+):
+    job = import_job_manager.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job de importação não encontrado")
+    return ImportJobStatusOut(**job.to_dict())
 
 
 @router.get("/api/admin/storage", response_model=StorageStatsOut)
@@ -173,12 +190,15 @@ async def search_cover_images(
     return results[:10]
 
 
+ALLOWED_THUMB_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
+
+
 @router.get("/api/media/thumbs/{filename}")
 async def serve_thumbnail(filename: str):
     if "/" in filename or "\\" in filename or ".." in filename:
         raise HTTPException(status_code=400, detail="Nome de arquivo inválido")
     thumbs_root = settings.thumbs_path.resolve()
     path = (thumbs_root / filename).resolve()
-    if path.parent != thumbs_root or not path.exists():
+    if path.parent != thumbs_root or path.suffix.lower() not in ALLOWED_THUMB_EXTS or not path.exists():
         raise HTTPException(status_code=404, detail="Imagem não encontrada")
     return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})

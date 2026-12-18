@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Check, ChevronDown, KeyRound, Loader2, LogOut, ShieldCheck, User as UserIcon, X } from "lucide-react";
 import { apiFetch, ApiError, FlashcardStats } from "@/lib/api";
+import { AnimatedModal } from "@/components/AnimatedModal";
 import { useAuth } from "@/components/AuthProvider";
 import { PomodoroTimer } from "@/components/PomodoroTimer";
 import { TrilhaLogo } from "@/components/TrilhaLogo";
@@ -15,7 +16,11 @@ export function Navbar() {
 
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [accountMenuClosing, setAccountMenuClosing] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const accountCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const passwordFieldsRef = useRef<HTMLDivElement>(null);
+  const passwordShakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -24,10 +29,62 @@ export function Navbar() {
   const [passwordOk, setPasswordOk] = useState(false);
   const [dueCount, setDueCount] = useState(0);
 
+  const closeAccountMenu = useCallback(() => {
+    setAccountMenuOpen((prev) => {
+      if (!prev) return prev;
+      setAccountMenuClosing(true);
+      const closeMs =
+        parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--dropdown-close-dur")
+        ) || 150;
+      if (accountCloseTimerRef.current) clearTimeout(accountCloseTimerRef.current);
+      accountCloseTimerRef.current = setTimeout(() => {
+        setAccountMenuClosing(false);
+      }, closeMs);
+      return false;
+    });
+  }, []);
+
+  function toggleAccountMenu() {
+    if (accountMenuOpen) {
+      closeAccountMenu();
+    } else {
+      if (accountCloseTimerRef.current) clearTimeout(accountCloseTimerRef.current);
+      setAccountMenuClosing(false);
+      setAccountMenuOpen(true);
+    }
+  }
+
+  function triggerPasswordShake() {
+    const el = passwordFieldsRef.current;
+    if (!el) return;
+    const cs = getComputedStyle(document.documentElement);
+    const ms = (prop: string, fb: number) => {
+      const v = parseFloat(cs.getPropertyValue(prop));
+      return Number.isFinite(v) ? v : fb;
+    };
+    el.classList.remove("is-shaking");
+    void el.offsetWidth;
+    el.classList.add("is-shaking");
+    const shakeMs = ms("--shake-dur-a", 80) * 2 + ms("--shake-dur-b", 60) * 2;
+    if (passwordShakeTimerRef.current) clearTimeout(passwordShakeTimerRef.current);
+    passwordShakeTimerRef.current = setTimeout(() => {
+      el.classList.remove("is-shaking");
+    }, shakeMs + 20);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (accountCloseTimerRef.current) clearTimeout(accountCloseTimerRef.current);
+      if (passwordShakeTimerRef.current) clearTimeout(passwordShakeTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     if (!user || pathname === "/login") return;
     const refreshDue = () => {
-      apiFetch<FlashcardStats>("/api/flashcards/stats")
+      const tzOffset = new Date().getTimezoneOffset();
+      apiFetch<FlashcardStats>(`/api/flashcards/stats?tz_offset_minutes=${tzOffset}`)
         .then((st) => setDueCount(st.due_count))
         .catch(() => {});
     };
@@ -40,11 +97,11 @@ export function Navbar() {
     if (!accountMenuOpen) return;
     function handleOutside(e: MouseEvent) {
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
+        closeAccountMenu();
       }
     }
     function handleKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setAccountMenuOpen(false);
+      if (e.key === "Escape") closeAccountMenu();
     }
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("keydown", handleKey);
@@ -52,12 +109,12 @@ export function Navbar() {
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleKey);
     };
-  }, [accountMenuOpen]);
+  }, [accountMenuOpen, closeAccountMenu]);
+
+  const mustChange = Boolean(user?.must_change_password);
+  const modalOpen = Boolean(user && pathname !== "/login" && (mustChange || showProfileModal));
 
   if (!user || pathname === "/login") return null;
-
-  const mustChange = Boolean(user.must_change_password);
-  const modalOpen = mustChange || showProfileModal;
 
   function openModal() {
     setCurrentPassword("");
@@ -80,6 +137,7 @@ export function Navbar() {
 
     if (newPassword !== confirmPassword) {
       setPasswordErr("As senhas não coincidem.");
+      triggerPasswordShake();
       return;
     }
 
@@ -103,6 +161,7 @@ export function Navbar() {
       }, 900);
     } catch (err) {
       setPasswordErr(err instanceof ApiError ? err.message : "Erro ao alterar senha.");
+      triggerPasswordShake();
     } finally {
       setSavingPassword(false);
     }
@@ -110,8 +169,8 @@ export function Navbar() {
 
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-[var(--p-border)] bg-[#0f0f0f]/92 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8">
+      <header className="sticky top-0 z-40 w-full border-b border-[var(--p-border)] bg-[#0f0f0f]/92 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-3 px-5 sm:px-8">
           <div className="flex min-w-0 items-center gap-3 sm:gap-8">
             <Link href="/" aria-label="Trilha — Página inicial" className="shrink-0">
               <TrilhaLogo size={28} />
@@ -120,7 +179,7 @@ export function Navbar() {
             <nav aria-label="Navegação principal" className="flex items-center gap-0.5 sm:gap-1">
               <Link
                 href="/"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${
+                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
                   pathname === "/"
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
@@ -130,7 +189,7 @@ export function Navbar() {
               </Link>
               <Link
                 href="/notes"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${
+                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
                   pathname.startsWith("/notes")
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
@@ -140,18 +199,22 @@ export function Navbar() {
               </Link>
               <Link
                 href="/review"
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-2.5 text-xs font-medium transition sm:px-3 sm:text-sm ${
+                className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
                   pathname.startsWith("/review")
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
                 }`}
               >
                 Revisão
-                {dueCount > 0 && (
-                  <span className="font-mono-num rounded-full bg-[var(--p-accent)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--p-accent-ink)]">
-                    {dueCount > 99 ? "99+" : dueCount}
+                <span
+                  className="t-badge !top-0.5 !-right-1.5"
+                  data-open={dueCount > 0 ? "true" : "false"}
+                  aria-hidden={dueCount === 0}
+                >
+                  <span className="t-badge-dot font-mono-num rounded-full bg-[var(--p-accent)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--p-accent-ink)] shadow-sm">
+                    {dueCount > 99 ? "99+" : dueCount || ""}
                   </span>
-                )}
+                </span>
               </Link>
             </nav>
           </div>
@@ -162,7 +225,7 @@ export function Navbar() {
             <div ref={accountMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => setAccountMenuOpen((o) => !o)}
+                onClick={toggleAccountMenu}
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
                 className={`inline-flex min-h-[36px] items-center gap-2 rounded-[8px] border px-2.5 text-xs transition cursor-pointer ${
@@ -176,85 +239,88 @@ export function Navbar() {
                 </span>
                 <span className="hidden max-w-[140px] truncate md:inline">{user.name}</span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 text-[var(--p-muted)] transition-transform ${
+                  className={`h-3.5 w-3.5 text-[var(--p-muted)] transition-transform duration-200 ${
                     accountMenuOpen ? "rotate-180" : ""
                   }`}
                 />
               </button>
 
-              {accountMenuOpen && (
-                <div
-                  role="menu"
-                  className="surface-card absolute right-0 mt-2 w-56 overflow-hidden p-1.5 shadow-2xl"
-                >
-                  <div className="border-b border-[var(--p-border)] px-3 py-2">
-                    <p className="truncate text-xs font-medium text-white">{user.name}</p>
-                    <p className="font-mono-num truncate text-[11px] text-[var(--p-muted)]">
-                      @{user.username} · {user.role === "ADMIN" ? "Admin" : "Membro"}
-                    </p>
-                  </div>
-                  <div className="pt-1">
-                    {user.role === "ADMIN" && (
-                      <Link
-                        href="/admin"
-                        role="menuitem"
-                        onClick={() => setAccountMenuOpen(false)}
-                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs transition ${
-                          pathname.startsWith("/admin")
-                            ? "bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                            : "text-white/90 hover:bg-white/5 hover:text-white"
-                        }`}
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                        Painel Admin
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        openModal();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-white/90 transition hover:bg-white/5 hover:text-white cursor-pointer"
-                    >
-                      <KeyRound className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                      Alterar senha
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        logout();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10 cursor-pointer"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      Sair da conta
-                    </button>
-                  </div>
+              <div
+                role="menu"
+                data-origin="top-right"
+                aria-hidden={!accountMenuOpen}
+                className={`t-dropdown surface-card absolute right-0 mt-2 w-56 overflow-hidden p-1.5 shadow-2xl ${
+                  accountMenuOpen ? "is-open" : accountMenuClosing ? "is-closing" : ""
+                }`}
+              >
+                <div className="border-b border-[var(--p-border)] px-3 py-2">
+                  <p className="truncate text-xs font-medium text-white">{user.name}</p>
+                  <p className="font-mono-num truncate text-[11px] text-[var(--p-muted)]">
+                    @{user.username} · {user.role === "ADMIN" ? "Admin" : "Membro"}
+                  </p>
                 </div>
-              )}
+                <div className="pt-1">
+                  {user.role === "ADMIN" && (
+                    <Link
+                      href="/admin"
+                      role="menuitem"
+                      tabIndex={accountMenuOpen ? 0 : -1}
+                      onClick={closeAccountMenu}
+                      className={`flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs transition ${
+                        pathname.startsWith("/admin")
+                          ? "bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                          : "text-white/90 hover:bg-white/5 hover:text-white"
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                      Painel Admin
+                    </Link>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={accountMenuOpen ? 0 : -1}
+                    onClick={() => {
+                      closeAccountMenu();
+                      openModal();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-white/90 transition hover:bg-white/5 hover:text-white cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                    Alterar senha
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    tabIndex={accountMenuOpen ? 0 : -1}
+                    onClick={() => {
+                      closeAccountMenu();
+                      logout();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[6px] px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Sair da conta
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </header>
 
       {/* Profile / Change Password Modal (mandatory when must_change_password is true) */}
-      {modalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={mustChange ? "Defina sua nova senha" : "Alterar senha"}
-          onClick={closeModal}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      <AnimatedModal
+        open={modalOpen}
+        canClose={!mustChange && !savingPassword}
+        onClose={closeModal}
+        ariaLabel={mustChange ? "Defina sua nova senha" : "Alterar senha"}
+        backdropClassName="bg-black/80"
+      >
+        <form
+          onSubmit={handleChangePassword}
+          className="surface-card w-full max-w-md space-y-5 p-6 shadow-2xl"
         >
-          <form
-            onSubmit={handleChangePassword}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-5 p-6 shadow-2xl"
-          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
@@ -283,60 +349,71 @@ export function Navbar() {
               )}
             </div>
 
-            <div className="space-y-3">
-              {!mustChange && (
+            <div className={`t-input-wrap space-y-3 ${passwordErr ? "is-error" : ""}`}>
+              <div ref={passwordFieldsRef} className={`t-input space-y-3 ${passwordErr ? "is-error" : ""}`}>
+                {!mustChange && (
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-white/80">
+                      Senha atual
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={currentPassword}
+                      onChange={(e) => {
+                        setCurrentPassword(e.target.value);
+                        if (passwordErr) setPasswordErr(null);
+                      }}
+                      disabled={savingPassword}
+                      className="field-input"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-white/80">
-                    Senha atual
+                    Nova senha
                   </label>
                   <input
                     type="password"
                     required
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    minLength={6}
+                    autoFocus={mustChange}
+                    value={newPassword}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      if (passwordErr) setPasswordErr(null);
+                    }}
                     disabled={savingPassword}
-                    className="field-input"
+                    placeholder="Mínimo de 6 caracteres"
+                    className={`field-input ${passwordErr ? "!border-red-400/55" : ""}`}
                   />
                 </div>
-              )}
 
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-white/80">
-                  Nova senha
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  autoFocus={mustChange}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  disabled={savingPassword}
-                  placeholder="Mínimo de 6 caracteres"
-                  className="field-input"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-white/80">
-                  Confirmar nova senha
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  disabled={savingPassword}
-                  placeholder="Repita a nova senha"
-                  className="field-input"
-                />
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-white/80">
+                    Confirmar nova senha
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (passwordErr) setPasswordErr(null);
+                    }}
+                    disabled={savingPassword}
+                    placeholder="Repita a nova senha"
+                    className={`field-input ${passwordErr ? "!border-red-400/55" : ""}`}
+                  />
+                </div>
               </div>
 
               {passwordErr && (
                 <p
                   role="alert"
-                  className="rounded-[8px] border border-red-400/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
+                  className="t-error-msg rounded-[8px] border border-red-400/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-300"
                 >
                   {passwordErr}
                 </p>
@@ -388,8 +465,7 @@ export function Navbar() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
     </>
   );
 }

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./transitions.css";
 
 :root {
   color-scheme: dark;
@@ -33,7 +34,7 @@
 html {
   background-color: var(--p-bg);
   color: var(--p-ink);
-  scroll-behavior: smooth;
+  overflow-y: scroll;
 }
 
 body {
@@ -41,7 +42,7 @@ body {
   color: var(--p-ink);
   font-family: "Manrope", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 h1, h2, h3 {
@@ -77,99 +78,101 @@ h1, h2, h3 {
   outline-offset: 2px;
 }
 
-/* Single unified button system (step on hover, press on click) */
-.btn-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 40px;
-  padding: 0 1rem;
-  border-radius: var(--radius-control);
-  background-color: var(--p-action);
-  color: var(--p-action-ink);
-  font-size: 0.875rem;
-  font-weight: 600;
-  transition: background-color 150ms ease, transform 120ms ease;
-  cursor: pointer;
-}
-.btn-primary:hover:not(:disabled) {
-  background-color: var(--p-accent-hover);
-  transform: translateY(-1px);
-}
-.btn-primary:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+@layer components {
+  /* Single unified button system (step on hover, press on click) */
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 40px;
+    padding: 0 1rem;
+    border-radius: var(--radius-control);
+    background-color: var(--p-action);
+    color: var(--p-action-ink);
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: background-color 150ms ease, transform 120ms ease;
+    cursor: pointer;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--p-accent-hover);
+    transform: translateY(-1px);
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .btn-primary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
-.btn-secondary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  min-height: 40px;
-  padding: 0 0.875rem;
-  border-radius: var(--radius-control);
-  background-color: var(--p-surface);
-  color: var(--p-ink);
-  border: 1px solid var(--p-border);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
-  cursor: pointer;
-}
-.btn-secondary:hover:not(:disabled) {
-  background-color: var(--p-surface-2);
-  border-color: var(--p-border-strong);
-  transform: translateY(-1px);
-}
-.btn-secondary:active:not(:disabled) {
-  transform: translateY(1px);
-}
-.btn-secondary:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 40px;
+    padding: 0 0.875rem;
+    border-radius: var(--radius-control);
+    background-color: var(--p-surface);
+    color: var(--p-ink);
+    border: 1px solid var(--p-border);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+    cursor: pointer;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--p-surface-2);
+    border-color: var(--p-border-strong);
+    transform: translateY(-1px);
+  }
+  .btn-secondary:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .btn-secondary:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 
-/* Single card family */
-.surface-card {
-  background-color: var(--p-surface);
-  border: 1px solid var(--p-border);
-  border-radius: var(--radius-card);
-}
+  /* Single card family */
+  .surface-card {
+    background-color: var(--p-surface);
+    border: 1px solid var(--p-border);
+    border-radius: var(--radius-card);
+  }
 
-.card-interactive {
-  background-color: var(--p-surface);
-  border: 1px solid var(--p-border);
-  border-radius: var(--radius-card);
-  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 180ms ease;
-}
-.card-interactive:hover {
-  transform: translateY(-2px);
-  border-color: var(--p-border-strong);
-}
+  .card-interactive {
+    background-color: var(--p-surface);
+    border: 1px solid var(--p-border);
+    border-radius: var(--radius-card);
+    transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 180ms ease;
+  }
+  .card-interactive:hover {
+    transform: translateY(-2px);
+    border-color: var(--p-border-strong);
+  }
 
-/* Uniform form input */
-.field-input {
-  width: 100%;
-  min-height: 42px;
-  padding: 0.5rem 0.875rem;
-  border-radius: var(--radius-control);
-  background-color: var(--p-bg);
-  border: 1px solid var(--p-border);
-  color: var(--p-ink);
-  font-size: 0.875rem;
-  transition: border-color 150ms ease;
-}
-.field-input::placeholder {
-  color: #6b6b6b;
-}
-.field-input:focus {
-  outline: none;
-  border-color: var(--p-accent);
+  /* Uniform form input */
+  .field-input {
+    width: 100%;
+    min-height: 42px;
+    padding: 0.5rem 0.875rem;
+    border-radius: var(--radius-control);
+    background-color: var(--p-bg);
+    border: 1px solid var(--p-border);
+    color: var(--p-ink);
+    font-size: 0.875rem;
+    transition: border-color 150ms ease;
+  }
+  .field-input::placeholder {
+    color: #6b6b6b;
+  }
+  .field-input:focus {
+    outline: none;
+    border-color: var(--p-accent);
+  }
 }
 
 /* Remove duplicate native clear icon on search inputs */
@@ -183,38 +186,42 @@ video::-webkit-media-controls-fullscreen-button {
   display: none;
 }
 
-/* Consistent dark native select menus with properly inset chevron */
-select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  background-color: var(--p-surface);
-  color: var(--p-ink);
-  color-scheme: dark;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238f8f8f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.65rem center;
-  background-size: 0.875rem;
-  padding-right: 2.125rem;
+@layer base {
+  /* Consistent dark native select menus with properly inset chevron */
+  select {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    background-color: var(--p-surface);
+    color: var(--p-ink);
+    color-scheme: dark;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238f8f8f' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.65rem center;
+    background-size: 0.875rem;
+    padding-right: 2.125rem;
+  }
+
+  option {
+    background-color: var(--p-surface);
+    color: var(--p-ink);
+    color-scheme: dark;
+  }
 }
 
-select.field-input {
-  background-color: var(--p-bg);
-  background-position: right 0.875rem center;
-  padding-right: 2.5rem;
-}
-
-option {
-  background-color: var(--p-surface);
-  color: var(--p-ink);
-  color-scheme: dark;
+@layer components {
+  select.field-input {
+    background-color: var(--p-bg);
+    background-position: right 0.875rem center;
+    padding-right: 2.5rem;
+  }
 }
 
 /* Subtle entrance on load (respects reduced motion) */
 @keyframes enterUp {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -222,11 +229,39 @@ option {
   }
 }
 [data-enter] {
-  animation: enterUp 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: enterUp 220ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+@keyframes contentReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.content-reveal {
+  animation: contentReveal 180ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+
+/* Spotify-style mini equalizer bars for live "Now Watching" admin indicator */
+@keyframes eqBounce {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.eq-bar {
+  transform-origin: bottom;
+  animation: eqBounce 850ms ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-enter] {
+  [data-enter],
+  .content-reveal,
+  .eq-bar {
     animation: none;
   }
   .card-interactive,

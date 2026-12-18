@@ -1,12 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Check, Clock, Download, FileText, Layers, Pencil, Search, Trash2, X } from "lucide-react";
 import { apiFetch, CourseSummary } from "@/lib/api";
+import { AnimatedModal } from "@/components/AnimatedModal";
 import { useAuth } from "@/components/AuthProvider";
 import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatDuration } from "@/lib/format";
+import { getViewCache, setViewCache } from "@/lib/viewCache";
 
 interface GlobalNoteItem {
   id: string;
@@ -20,13 +23,26 @@ interface GlobalNoteItem {
   created_at: string;
 }
 
+interface NotesCache {
+  notes: GlobalNoteItem[];
+  courses: CourseSummary[];
+}
+
 export default function NotesPage() {
   const { user, loading } = useAuth();
-  const [notes, setNotes] = useState<GlobalNoteItem[]>([]);
-  const [courses, setCourses] = useState<CourseSummary[]>([]);
+  const cached = getViewCache<NotesCache>(user?.id, "notes");
+  const [hadInitialCache] = useState<boolean>(() => Boolean(cached));
+
+  const [notes, setNotes] = useState<GlobalNoteItem[]>(() => cached?.notes ?? []);
+  const [courses, setCourses] = useState<CourseSummary[]>(() => cached?.courses ?? []);
   const [courseFilter, setCourseFilter] = useState<string>("");
   const [query, setQuery] = useState("");
-  const [fetching, setFetching] = useState(true);
+  const [fetching, setFetching] = useState(!cached);
+  const [filtering, setFiltering] = useState(false);
+  const hasLoadedOnceRef = useRef(Boolean(cached));
+  const requestSeqRef = useRef(0);
+  const prevQueryRef = useRef("");
+  const showSkeleton = useDelayedLoading(fetching, 160);
   const [convertingNote, setConvertingNote] = useState<GlobalNoteItem | null>(null);
   const [cardFront, setCardFront] = useState("");
   const [cardBack, setCardBack] = useState("");
@@ -36,30 +52,63 @@ export default function NotesPage() {
   const [editNoteContent, setEditNoteContent] = useState("");
   const [savingNoteEdit, setSavingNoteEdit] = useState(false);
 
-  const loadNotes = useCallback(async (cId: string, q: string) => {
-    setFetching(true);
+  const loadNotes = useCallback(async (cId: string, q: string, silent = false) => {
+    const seq = ++requestSeqRef.current;
+    if (hasLoadedOnceRef.current && !silent) {
+      setFiltering(true);
+    }
     const params = new URLSearchParams();
     if (cId) params.set("course_id", cId);
     if (q.trim()) params.set("q", q.trim());
     try {
       const data = await apiFetch<GlobalNoteItem[]>(`/api/lessons/notes/all?${params.toString()}`);
+      if (seq !== requestSeqRef.current) return;
       setNotes(data);
+      if (!cId && !q.trim() && user?.id) {
+        const prev = getViewCache<NotesCache>(user.id, "notes");
+        setViewCache<NotesCache>(user.id, "notes", {
+          notes: data,
+          courses: prev?.courses ?? [],
+        });
+      }
     } finally {
-      setFetching(false);
+      if (seq === requestSeqRef.current) {
+        hasLoadedOnceRef.current = true;
+        setFetching(false);
+        setFiltering(false);
+      }
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user) return;
-    apiFetch<CourseSummary[]>("/api/courses").then(setCourses).catch(() => {});
+    apiFetch<CourseSummary[]>("/api/courses")
+      .then((list) => {
+        setCourses(list);
+        const prev = getViewCache<NotesCache>(user.id, "notes");
+        setViewCache<NotesCache>(user.id, "notes", {
+          notes: prev?.notes ?? [],
+          courses: list,
+        });
+      })
+      .catch(() => {});
   }, [user]);
 
   useEffect(() => {
     if (!user) return;
-    const timer = setTimeout(() => {
-      loadNotes(courseFilter, query);
-    }, 200);
-    return () => clearTimeout(timer);
+    const queryChanged = query !== prevQueryRef.current;
+    prevQueryRef.current = query;
+
+    // Only debounce while actively typing a search query; initial load & course filter run immediately
+    if (queryChanged && query.trim().length > 0) {
+      const timer = setTimeout(() => {
+        loadNotes(courseFilter, query);
+      }, 200);
+      return () => clearTimeout(timer);
+    }
+
+    const isDefaultSilentRefresh = !courseFilter && !query.trim() && hasLoadedOnceRef.current;
+    loadNotes(courseFilter, query, isDefaultSilentRefresh);
   }, [user, courseFilter, query, loadNotes]);
 
   async function handleToggleTask(note: GlobalNoteItem, lineIndex: number) {
@@ -156,14 +205,11 @@ export default function NotesPage() {
   if (loading || !user) return null;
 
   return (
-    <div className="mx-auto max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
-      <section
-        data-enter
-        className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between"
-      >
+    <div className="mx-auto w-full max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
+      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
-            {notes.length} {notes.length === 1 ? "anotação" : "anotações"}
+            {fetching ? "\u00A0" : `${notes.length} ${notes.length === 1 ? "anotação" : "anotações"}`}
           </p>
           <h1 className="text-3xl tracking-[-0.04em] text-white sm:text-4xl">
             Minhas anotações
@@ -175,7 +221,7 @@ export default function NotesPage() {
             aria-label="Filtrar por curso"
             value={courseFilter}
             onChange={(e) => setCourseFilter(e.target.value)}
-            className="field-input sm:w-64"
+            className="field-input w-full shrink-0 sm:w-56"
           >
             <option value="">Todos os cursos</option>
             {courses.map((c) => (
@@ -225,13 +271,19 @@ export default function NotesPage() {
       )}
 
       {fetching ? (
-        <div className="space-y-3">
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="surface-card h-28 animate-pulse" />
-          ))}
-        </div>
+        showSkeleton ? (
+          <div className="content-reveal space-y-3">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="surface-card h-28 animate-pulse" />
+            ))}
+          </div>
+        ) : (
+          <div className="min-h-[240px]" aria-hidden="true" />
+        )
       ) : notes.length === 0 ? (
-        <div className="surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
+        <div
+          className={`${hadInitialCache ? "" : "content-reveal "}surface-card flex flex-col items-center justify-center px-6 py-20 text-center`}
+        >
           <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
             <FileText className="h-4 w-4" />
           </span>
@@ -245,7 +297,11 @@ export default function NotesPage() {
           </Link>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div
+          className={`${hadInitialCache ? "" : "content-reveal "}space-y-3 transition-opacity duration-150 ${
+            filtering ? "opacity-60" : "opacity-100"
+          }`}
+        >
           {notes.map((note) => {
             const jumpHref = `/courses/${note.course_id}?lesson=${note.lesson_id}&t=${note.timestamp_seconds}&play=1`;
             return (
@@ -379,19 +435,16 @@ export default function NotesPage() {
         </div>
       )}
 
-      {convertingNote && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Transformar anotação em flashcard"
-          onClick={() => !creatingCard && setConvertingNote(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      <AnimatedModal
+        open={Boolean(convertingNote)}
+        canClose={!creatingCard}
+        onClose={() => setConvertingNote(null)}
+        ariaLabel="Transformar anotação em flashcard"
+      >
+        <form
+          onSubmit={handleConvertToFlashcard}
+          className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
         >
-          <form
-            onSubmit={handleConvertToFlashcard}
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
-          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Layers className="h-4 w-4 text-[var(--p-accent)]" />
@@ -465,8 +518,7 @@ export default function NotesPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+      </AnimatedModal>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import logging
 import socket
@@ -14,7 +15,7 @@ from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user, require_admin, user_can_access_course
 from app.config import settings
-from app.database import get_db
+from app.database import AsyncSessionLocal, get_db
 from app.models import Course, Flashcard, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
 from app.schemas import (
     AttachmentOut,
@@ -24,6 +25,7 @@ from app.schemas import (
     CoursePriorityRequest,
     CourseSummaryOut,
     CourseUpdateRequest,
+    ImportJobStartResponse,
     ImportResultResponse,
     LessonOut,
     ModuleCreateRequest,
@@ -36,10 +38,12 @@ from app.schemas import (
     YouTubeImportRequest,
 )
 from app.services.course_parser import is_browser_playable
+from app.services.import_jobs import import_job_manager
 from app.services.youtube_importer import import_or_sync_youtube_playlist
 
 router = APIRouter(prefix="/api/courses", tags=["courses"])
 logger = logging.getLogger(__name__)
+_bg_yt_import_tasks: set[asyncio.Task] = set()
 
 
 def _cover_url(path: Optional[str]) -> Optional[str]:
@@ -97,6 +101,7 @@ def _build_course_summary(
         description=course.description,
         cover_url=_cover_url(course.cover_path),
         last_synced_at=course.last_synced_at,
+        is_archived=bool(course.is_archived),
         is_restricted=bool(course.is_restricted),
         allowed_user_ids=[u.id for u in (course.allowed_users or [])],
         tags=[TagOut.model_validate(t) for t in course.tags],
@@ -358,6 +363,47 @@ async def search_catalog(
     return SearchResultOut(courses=matched_courses, lessons=matched_lessons[:40])
 
 
+@router.post("/import-youtube/start", response_model=ImportJobStartResponse)
+async def start_import_youtube_course(
+    body: YouTubeImportRequest,
+    _: User = Depends(require_admin),
+):
+    job = import_job_manager.create(
+        source="youtube",
+        initial_log="Iniciando importação da playlist do YouTube...",
+    )
+
+    async def _run() -> None:
+        async with AsyncSessionLocal() as db:
+            try:
+                res = await import_or_sync_youtube_playlist(
+                    db,
+                    playlist_url=body.playlist_url,
+                    custom_title=body.custom_title,
+                    description=body.description,
+                    is_restricted=body.is_restricted,
+                    allowed_user_ids=body.allowed_user_ids,
+                    target_course_id=body.target_course_id,
+                    module_title=body.module_title,
+                    progress_cb=job.update,
+                )
+                job.complete(
+                    res,
+                    message=(
+                        f"Concluído: \"{res['title']}\" — {res['modules_created']} módulo(s) e "
+                        f"{res['lessons_added']} aula(s)."
+                    ),
+                )
+            except Exception as exc:
+                await db.rollback()
+                job.fail(str(exc))
+
+    task = asyncio.create_task(_run())
+    _bg_yt_import_tasks.add(task)
+    task.add_done_callback(_bg_yt_import_tasks.discard)
+    return ImportJobStartResponse(job_id=job.id)
+
+
 @router.post("/import-youtube", response_model=ImportResultResponse)
 async def import_youtube_course(
     body: YouTubeImportRequest,
@@ -440,19 +486,22 @@ async def list_courses(
     status_filter: Optional[str] = Query(default=None, alias="status"),
     priority_filter: Optional[str] = Query(default=None, alias="priority"),
     tag_id: Optional[str] = Query(default=None),
+    include_archived: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
+    stmt = (
         select(Course)
         .options(
             selectinload(Course.lessons),
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
         )
-        .where(Course.is_archived == False)  # noqa: E712
         .order_by(Course.created_at.desc())
     )
+    if not (include_archived and current_user.role == "ADMIN"):
+        stmt = stmt.where(Course.is_archived == False)  # noqa: E712
+    res = await db.execute(stmt)
     courses = [c for c in res.scalars().all() if user_can_access_course(c, current_user)]
     progress_map = await _load_user_progress_map(db, current_user.id)
     priority_map = await _load_user_priority_map(db, current_user.id)
@@ -671,16 +720,23 @@ async def upload_course_cover(
     if not course:
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
-    ext = ALLOWED_COVER_MIMES.get((file.content_type or "").lower())
-    if not ext:
+    if (file.content_type or "").lower() not in ALLOWED_COVER_MIMES:
         raise HTTPException(
             status_code=400,
             detail="Formato inválido. Envie uma imagem JPG, PNG ou WebP.",
         )
 
-    data = await file.read()
-    if len(data) > 10 * 1024 * 1024:
+    max_cover_bytes = 10 * 1024 * 1024
+    data = await file.read(max_cover_bytes + 1)
+    if not data or len(data) > max_cover_bytes:
         raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
+
+    ext = _detect_image_ext(data)
+    if not ext:
+        raise HTTPException(
+            status_code=400,
+            detail="Arquivo inválido. Envie uma imagem JPG, PNG ou WebP válida.",
+        )
 
     # Remove old cover file if it was a dedicated course cover
     if course.cover_path and course.cover_path.startswith(f"course_{course.id}"):
@@ -754,33 +810,47 @@ async def upload_course_cover_from_url(
 
     target_url = _validate_public_http_url(body.url)
 
-    # Manually follow up to 3 redirects, re-validating every hop against SSRF
-    resp = None
+    # Manually follow up to 3 redirects, re-validating every hop against SSRF and capping body size
+    max_cover_bytes = 10 * 1024 * 1024
+    data_chunks = bytearray()
+    final_status: Optional[int] = None
     try:
         async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
             for _ in range(4):
-                resp = await client.get(
+                async with client.stream(
+                    "GET",
                     target_url,
                     headers={"User-Agent": "Mozilla/5.0 (compatible; Trilha/1.0)"},
-                )
-                if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
-                    target_url = _validate_public_http_url(
-                        urljoin(target_url, resp.headers["location"])
-                    )
-                    continue
-                break
+                ) as resp:
+                    final_status = resp.status_code
+                    if resp.status_code in {301, 302, 303, 307, 308} and resp.headers.get("location"):
+                        target_url = _validate_public_http_url(
+                            urljoin(target_url, resp.headers["location"])
+                        )
+                        continue
+                    if resp.status_code != 200:
+                        break
+                    data_chunks.clear()
+                    async for chunk in resp.aiter_bytes(64 * 1024):
+                        data_chunks.extend(chunk)
+                        if len(data_chunks) > max_cover_bytes:
+                            raise HTTPException(
+                                status_code=400,
+                                detail="A imagem deve ter no máximo 10 MB.",
+                            )
+                    break
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(status_code=400, detail="Não foi possível baixar a imagem desta URL.")
 
-    if resp is None or resp.status_code != 200:
-        code = resp.status_code if resp is not None else "erro"
+    if final_status != 200:
+        code = final_status if final_status is not None else "erro"
         raise HTTPException(status_code=400, detail=f"A URL respondeu com status {code}.")
 
-    data = resp.content
-    if not data or len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="A imagem deve ter no máximo 10 MB.")
+    data = bytes(data_chunks)
+    if not data:
+        raise HTTPException(status_code=400, detail="A URL retornou uma resposta vazia.")
 
     ext = _detect_image_ext(data)
     if not ext:

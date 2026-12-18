@@ -23,7 +23,13 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { CourseCard } from "@/components/CourseCard";
+import { DailyGoalPopover } from "@/components/DailyGoalPopover";
+import { SlidingTabs } from "@/components/SlidingTabs";
+import { CountUp } from "@/components/reactbits/CountUp";
+import { SpotlightCard } from "@/components/reactbits/SpotlightCard";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatDuration, formatHumanDuration } from "@/lib/format";
+import { getViewCache, setViewCache } from "@/lib/viewCache";
 
 interface WeeklyStats {
   streak_days: number;
@@ -46,12 +52,26 @@ interface SearchResponse {
   }>;
 }
 
+interface DashboardCache {
+  courses: CourseSummary[];
+  continueList: ContinueWatchingItem[];
+  tags: Tag[];
+  weeklyStats: WeeklyStats | null;
+}
+
 export default function DashboardPage() {
   const { user, loading } = useAuth();
-  const [courses, setCourses] = useState<CourseSummary[]>([]);
-  const [continueList, setContinueList] = useState<ContinueWatchingItem[]>([]);
-  const [weeklyStats, setWeeklyStats] = useState<WeeklyStats | null>(null);
-  const [tags, setTags] = useState<Tag[]>([]);
+  const cached = getViewCache<DashboardCache>(user?.id, "dashboard");
+  const [hadInitialCache] = useState<boolean>(() => Boolean(cached));
+
+  const [courses, setCourses] = useState<CourseSummary[]>(() => cached?.courses ?? []);
+  const [continueList, setContinueList] = useState<ContinueWatchingItem[]>(
+    () => cached?.continueList ?? []
+  );
+  const [weeklyStats, setWeeklyStats] = useState<WeeklyStats | null>(
+    () => cached?.weeklyStats ?? null
+  );
+  const [tags, setTags] = useState<Tag[]>(() => cached?.tags ?? []);
   const [activeTab, setActiveTab] = useState<string>("all");
   const [dailyGoalMinutes, setDailyGoalMinutes] = useState<number>(() => {
     if (typeof window === "undefined") return 45;
@@ -61,8 +81,27 @@ export default function DashboardPage() {
   const [selectedTag, setSelectedTag] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResponse | null>(null);
-  const [fetching, setFetching] = useState(true);
+  const [fetching, setFetching] = useState(!cached);
+  const [overviewReady, setOverviewReady] = useState(Boolean(cached));
   const [filtering, setFiltering] = useState(false);
+  const initialLoading = fetching || !overviewReady;
+  const showSkeleton = useDelayedLoading(initialLoading, 160);
+  const [weeklyBarMounted, setWeeklyBarMounted] = useState(Boolean(cached));
+
+  useEffect(() => {
+    if (!weeklyStats || initialLoading) return;
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (prefersReduced) {
+      setWeeklyBarMounted(true);
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      requestAnimationFrame(() => setWeeklyBarMounted(true));
+    });
+    return () => cancelAnimationFrame(id);
+  }, [weeklyStats, initialLoading]);
 
   function buildFilterParams() {
     const params = new URLSearchParams();
@@ -80,14 +119,22 @@ export default function DashboardPage() {
     if (!user) return;
     let cancelled = false;
     Promise.all([
-      apiFetch<ContinueWatchingItem[]>("/api/courses/continue-watching"),
-      apiFetch<Tag[]>("/api/courses/tags"),
+      apiFetch<ContinueWatchingItem[]>("/api/courses/continue-watching").catch(() => []),
+      apiFetch<Tag[]>("/api/courses/tags").catch(() => []),
       apiFetch<WeeklyStats>("/api/courses/stats/weekly").catch(() => null),
     ]).then(([cw, t, st]) => {
       if (cancelled) return;
       setContinueList(cw);
       setTags(t);
       setWeeklyStats(st);
+      setOverviewReady(true);
+      const prev = getViewCache<DashboardCache>(user.id, "dashboard");
+      setViewCache<DashboardCache>(user.id, "dashboard", {
+        courses: prev?.courses ?? [],
+        continueList: cw,
+        tags: t,
+        weeklyStats: st,
+      });
     });
     return () => {
       cancelled = true;
@@ -98,14 +145,26 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    if (!fetching) {
+    const isDefaultFilter = activeTab === "all" && selectedTag === "";
+    if (!fetching && !isDefaultFilter) {
       setFiltering(true);
     }
     const params = buildFilterParams();
 
     apiFetch<CourseSummary[]>(`/api/courses?${params.toString()}`)
       .then((c) => {
-        if (!cancelled) setCourses(c);
+        if (!cancelled) {
+          setCourses(c);
+          if (isDefaultFilter) {
+            const prev = getViewCache<DashboardCache>(user.id, "dashboard");
+            setViewCache<DashboardCache>(user.id, "dashboard", {
+              courses: c,
+              continueList: prev?.continueList ?? [],
+              tags: prev?.tags ?? [],
+              weeklyStats: prev?.weeklyStats ?? null,
+            });
+          }
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -157,12 +216,14 @@ export default function DashboardPage() {
   const completedLessonsCount = courses.reduce((acc, c) => acc + c.completed_lessons, 0);
 
   return (
-    <div className="mx-auto max-w-[1360px] space-y-10 px-5 py-10 sm:px-8">
+    <div className="mx-auto w-full max-w-[1360px] space-y-10 px-5 py-10 sm:px-8">
       {/* Header + Global Search */}
-      <section data-enter className="flex flex-col gap-6 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
-        <div className="space-y-2">
+      <section className="flex flex-col gap-6 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
+        <div className="space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
-            {courses.length} {courses.length === 1 ? "curso" : "cursos"} · {completedLessonsCount}/{totalLessonsCount} aulas concluídas
+            {initialLoading
+              ? "\u00A0"
+              : `${courses.length} ${courses.length === 1 ? "curso" : "cursos"} · ${completedLessonsCount}/${totalLessonsCount} aulas concluídas`}
           </p>
           <h1 className="text-3xl tracking-[-0.04em] text-white sm:text-4xl">
             Sua biblioteca de cursos
@@ -268,35 +329,53 @@ export default function DashboardPage() {
             </div>
           )}
         </section>
+      ) : initialLoading ? (
+        showSkeleton ? (
+          <div className="content-reveal space-y-6">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="surface-card h-[76px] animate-pulse" />
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="surface-card h-80 animate-pulse" />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="min-h-[420px]" aria-hidden="true" />
+        )
       ) : (
-        <>
+        <div className={hadInitialCache ? "space-y-10" : "content-reveal space-y-10"}>
           {/* Weekly Study Summary (Streak) */}
           {weeklyStats && (
             <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+              <SpotlightCard className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
                   <Flame className="h-4 w-4" />
                 </span>
-                <div>
+                <div className="relative z-10">
                   <p className="text-[11px] text-[var(--p-muted)]">Sequência de estudos</p>
                   <p className="font-mono-num text-base font-medium text-white">
-                    {weeklyStats.streak_days} {weeklyStats.streak_days === 1 ? "dia" : "dias"}
+                    <CountUp to={weeklyStats.streak_days} animateOnMount={!hadInitialCache} />{" "}
+                    {weeklyStats.streak_days === 1 ? "dia" : "dias"}
                   </p>
                 </div>
-              </div>
+              </SpotlightCard>
 
-              <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+              <SpotlightCard className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
                   <CheckCircle2 className="h-4 w-4" />
                 </span>
-                <div>
+                <div className="relative z-10">
                   <p className="text-[11px] text-[var(--p-muted)]">Concluídas (últimos 7 dias)</p>
                   <p className="font-mono-num text-base font-medium text-white">
-                    {weeklyStats.lessons_completed_week}{" "}
+                    <CountUp to={weeklyStats.lessons_completed_week} animateOnMount={!hadInitialCache} />{" "}
                     {weeklyStats.lessons_completed_week === 1 ? "aula" : "aulas"}
                   </p>
                 </div>
-              </div>
+              </SpotlightCard>
 
               {(() => {
                 const weeklyGoalSeconds = dailyGoalMinutes * 7 * 60;
@@ -305,41 +384,46 @@ export default function DashboardPage() {
                     ? Math.min(100, Math.round((weeklyStats.seconds_studied_week / weeklyGoalSeconds) * 100))
                     : 0;
                 return (
-                  <div className="surface-card flex items-center gap-3.5 px-4 py-3.5">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
+                  <SpotlightCard className="surface-card flex items-center gap-3.5 px-4 py-3.5">
+                    <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[var(--p-accent)]/12 text-[var(--p-accent)]">
                       <Clock className="h-4 w-4" />
                     </span>
-                    <div className="min-w-0 flex-1">
+                    <div className="relative z-10 min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <p className="truncate text-[11px] text-[var(--p-muted)]">Tempo na semana</p>
-                        <select
-                          aria-label="Meta diária de estudo"
-                          value={dailyGoalMinutes}
-                          onChange={(e) => handleDailyGoalChange(Number(e.target.value))}
-                          title="Meta diária usada na barra semanal e na estimativa de dias dos cursos"
-                          className="font-mono-num rounded-[5px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[10px] text-[var(--p-muted)] outline-none transition hover:text-white focus:border-[var(--p-accent)] cursor-pointer"
-                        >
-                          <option value={30}>Meta: 30m/dia</option>
-                          <option value={45}>Meta: 45m/dia</option>
-                          <option value={60}>Meta: 1h/dia</option>
-                          <option value={90}>Meta: 1h30/dia</option>
-                          <option value={120}>Meta: 2h/dia</option>
-                        </select>
+                        <DailyGoalPopover
+                          minutes={dailyGoalMinutes}
+                          onChange={handleDailyGoalChange}
+                        />
                       </div>
                       <p className="font-mono-num text-base font-medium text-white">
-                        {formatHumanDuration(weeklyStats.seconds_studied_week)}{" "}
+                        <CountUp
+                          to={formatHumanDuration(weeklyStats.seconds_studied_week)}
+                          animateOnMount={!hadInitialCache}
+                        />{" "}
                         <span className="text-xs font-normal text-[var(--p-muted)]">
-                          / {formatHumanDuration(weeklyGoalSeconds)}
+                          /{" "}
+                          <CountUp
+                            to={formatHumanDuration(weeklyGoalSeconds)}
+                            duration={500}
+                            animateOnMount={!hadInitialCache}
+                          />
                         </span>
                       </p>
                       <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
                         <div
-                          className="h-full rounded-full bg-[var(--p-accent)] transition-all duration-300"
-                          style={{ width: `${weeklyGoalPercent}%` }}
+                          className="h-full rounded-full bg-[var(--p-accent)] motion-reduce:!transition-none"
+                          style={{
+                            width: `${weeklyBarMounted ? weeklyGoalPercent : 0}%`,
+                            transitionProperty: "width",
+                            transitionDuration: "750ms",
+                            transitionTimingFunction:
+                              "var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1))",
+                          }}
                         />
                       </div>
                     </div>
-                  </div>
+                  </SpotlightCard>
                 );
               })()}
             </section>
@@ -447,49 +531,28 @@ export default function DashboardPage() {
           {/* Catalog Filters + Grid */}
           <section className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Filtrar cursos">
-                {[
+              <SlidingTabs
+                ariaLabel="Filtrar cursos"
+                value={activeTab}
+                onChange={setActiveTab}
+                items={[
                   { key: "all", label: "Todos" },
                   { key: "in_progress", label: "Em andamento" },
                   { key: "not_started", label: "Não iniciados" },
                   { key: "completed", label: "Concluídos" },
-                ].map((tab) => (
-                  <button
-                    key={tab.key}
-                    role="tab"
-                    aria-selected={activeTab === tab.key}
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`min-h-[36px] rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
-                      activeTab === tab.key
-                        ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                        : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-
-                <span
-                  className="mx-1 hidden h-4 w-px bg-[var(--p-border)] sm:inline-block"
-                  aria-hidden="true"
-                />
-
-                <button
-                  role="tab"
-                  aria-selected={activeTab === "queued"}
-                  onClick={() => setActiveTab("queued")}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] px-3.5 text-xs font-medium transition cursor-pointer ${
-                    activeTab === "queued"
-                      ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                      : "border border-[var(--p-border)] bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-                  }`}
-                >
-                  <Bookmark
-                    className={`h-3.5 w-3.5 ${activeTab === "queued" ? "fill-current" : ""}`}
-                  />
-                  Salvos
-                </button>
-              </div>
+                  {
+                    key: "queued",
+                    label: (
+                      <>
+                        <Bookmark
+                          className={`h-3.5 w-3.5 ${activeTab === "queued" ? "fill-current" : ""}`}
+                        />
+                        Salvos
+                      </>
+                    ),
+                  },
+                ]}
+              />
 
               {tags.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -520,15 +583,9 @@ export default function DashboardPage() {
               )}
             </div>
 
-            {fetching ? (
-              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                {[1, 2, 3].map((i) => (
-                  <div key={i} className="surface-card h-80 animate-pulse" />
-                ))}
-              </div>
-            ) : courses.length === 0 ? (
+            {courses.length === 0 ? (
               activeTab !== "all" || selectedTag !== "" ? (
-                <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
+                <div className="content-reveal surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
                   <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
                     {activeTab === "queued" ? (
                       <Bookmark className="h-4 w-4" />
@@ -558,7 +615,7 @@ export default function DashboardPage() {
                   </button>
                 </div>
               ) : (
-                <div className="surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
+                <div className="content-reveal surface-card flex flex-col items-center justify-center px-6 py-20 text-center">
                   <span className="mb-3.5 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
                     <BookOpen className="h-4 w-4" />
                   </span>
@@ -578,7 +635,7 @@ export default function DashboardPage() {
               )
             ) : (
               <div
-                className={`grid grid-cols-1 gap-5 transition-opacity duration-150 sm:grid-cols-2 lg:grid-cols-3 ${
+                className={`content-reveal grid grid-cols-1 gap-5 transition-opacity duration-150 sm:grid-cols-2 lg:grid-cols-3 ${
                   filtering ? "opacity-60" : "opacity-100"
                 }`}
               >
@@ -593,7 +650,7 @@ export default function DashboardPage() {
               </div>
             )}
           </section>
-        </>
+        </div>
       )}
     </div>
   );

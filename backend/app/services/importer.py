@@ -11,6 +11,7 @@ from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
 from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models import Course, Lesson, LessonAttachment, Module, User
+from app.services.import_jobs import ProgressCallback
 
 _bg_thumb_tasks: set[asyncio.Task] = set()
 
@@ -124,16 +125,25 @@ async def import_or_sync_course(
     allowed_user_ids: Optional[list[str]] = None,
     target_course_id: Optional[str] = None,
     module_title: Optional[str] = None,
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> dict:
+    def report(pct: int, stage: str, msg: Optional[str] = None, level: str = "info") -> None:
+        if progress_cb:
+            progress_cb(pct, stage, msg, level)
+
+    report(4, "Conectando ao Telegram...", "Verificando sessão do Telegram...")
     client = await telegram_manager.get_client(db)
     if not await client.is_user_authorized():
         raise RuntimeError("Conecte sua conta do Telegram antes de importar cursos.")
 
+    report(8, "Localizando grupo/canal...", f"Obtendo informações do chat {chat_id}...")
     entity = await client.get_entity(chat_id)
     chat_title = clean_text(custom_title or getattr(entity, "title", None) or f"Curso {chat_id}")
+    report(12, f"Grupo localizado: {chat_title}", f"Grupo encontrado: \"{chat_title}\"")
 
     linked_module: Optional[Module] = None
     is_secondary = False
+    course: Optional[Course] = None
 
     if target_course_id:
         course = (
@@ -170,41 +180,37 @@ async def import_or_sync_course(
                     is_secondary = course.telegram_chat_id != chat_id
                     linked_module = existing_linked
 
-        if course is None:
-            allowed_users: list[User] = []
-            if is_restricted and allowed_user_ids:
-                users_res = await db.execute(select(User).where(User.id.in_(allowed_user_ids)))
-                allowed_users = list(users_res.scalars().all())
-            course = Course(
-                telegram_chat_id=chat_id,
-                title=chat_title,
-                description=description,
-                is_restricted=is_restricted,
-                allowed_users=allowed_users,
-                last_synced_message_id=0,
-            )
-            db.add(course)
-            await db.flush()
-
-            try:
-                cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
-                downloaded = await client.download_profile_photo(entity, file=str(cover_file))
-                if downloaded:
-                    course.cover_path = Path(downloaded).name
-            except Exception:
-                pass
-
     min_id = (
         (linked_module.last_synced_message_id or 0)
         if linked_module is not None
-        else (0 if target_course_id else (course.last_synced_message_id or 0))
+        else (0 if (target_course_id or course is None) else (course.last_synced_message_id or 0))
     )
+
+    total_estimate = 0
+    try:
+        peek = await client.get_messages(entity, limit=0)
+        total_estimate = int(getattr(peek, "total", 0) or 0)
+    except Exception:
+        total_estimate = 0
+
+    if total_estimate > 0:
+        report(
+            15,
+            "Lendo mensagens do grupo...",
+            f"Aproximadamente {total_estimate} mensagem(ns) no histórico. Lendo...",
+        )
+    else:
+        report(15, "Lendo mensagens do grupo...", "Lendo histórico de mensagens do Telegram...")
+
     raw_messages: list[RawTelegramMessage] = []
     tg_msg_map: dict[int, object] = {}
     first_photo_msg = None
     max_seen_id = min_id
+    scanned = 0
+    videos_found = 0
 
     async for tg_msg in client.iter_messages(entity, min_id=min_id, reverse=True):
+        scanned += 1
         if tg_msg.id > max_seen_id:
             max_seen_id = tg_msg.id
         if first_photo_msg is None and getattr(tg_msg, "photo", None):
@@ -213,6 +219,68 @@ async def import_or_sync_course(
         raw_messages.append(raw)
         if raw.has_video or (raw.mime_type and raw.mime_type.startswith("video/")):
             tg_msg_map[tg_msg.id] = tg_msg
+            videos_found += 1
+
+        if scanned % 40 == 0:
+            if total_estimate > 0:
+                ratio = min(1.0, scanned / total_estimate)
+                pct = 15 + int(ratio * 50)
+            else:
+                pct = min(64, 15 + (scanned // 40) * 4)
+            report(
+                pct,
+                f"Lendo mensagens ({scanned})...",
+                f"{scanned} mensagens lidas até agora ({videos_found} vídeo(s) encontrado(s))",
+            )
+
+    report(
+        68,
+        "Analisando módulos e aulas...",
+        f"Leitura concluída: {scanned} mensagem(ns), {videos_found} vídeo(s). Organizando módulos...",
+    )
+    parsed_modules = parse_course_messages(raw_messages)
+    total_parsed_lessons = sum(len(m.lessons) for m in parsed_modules)
+
+    # Validate BEFORE creating a new course or new module so empty courses are never persisted
+    if is_new_course and total_parsed_lessons == 0:
+        raise ValueError(
+            "Nenhuma aula (vídeo) foi detectada neste grupo/canal. O curso não foi adicionado."
+        )
+    if target_course_id and linked_module is None and total_parsed_lessons == 0:
+        raise ValueError(
+            "Nenhuma aula (vídeo) foi detectada neste grupo/canal para adicionar como módulo."
+        )
+
+    report(
+        74,
+        "Estruturando curso no banco...",
+        f"Estrutura detectada: {len(parsed_modules)} módulo(s) e {total_parsed_lessons} aula(s).",
+    )
+
+    if course is None:
+        allowed_users: list[User] = []
+        if is_restricted and allowed_user_ids:
+            users_res = await db.execute(select(User).where(User.id.in_(allowed_user_ids)))
+            allowed_users = list(users_res.scalars().all())
+        course = Course(
+            telegram_chat_id=chat_id,
+            title=chat_title,
+            description=description,
+            is_restricted=is_restricted,
+            allowed_users=allowed_users,
+            last_synced_message_id=0,
+        )
+        db.add(course)
+        await db.flush()
+
+        try:
+            cover_file = settings.thumbs_path / f"course_{course.id}.jpg"
+            downloaded = await client.download_profile_photo(entity, file=str(cover_file))
+            if downloaded:
+                course.cover_path = Path(downloaded).name
+                report(78, "Capa do grupo baixada", "Foto do perfil do grupo definida como capa.")
+        except Exception:
+            pass
 
     # If group had no profile photo, use the first posted photo message as course cover
     if not course.cover_path and first_photo_msg is not None:
@@ -221,10 +289,9 @@ async def import_or_sync_course(
             downloaded = await client.download_media(first_photo_msg, file=str(cover_file))
             if downloaded:
                 course.cover_path = Path(downloaded).name
+                report(80, "Capa extraída do grupo", "Primeira imagem do grupo definida como capa.")
         except Exception:
             pass
-
-    parsed_modules = parse_course_messages(raw_messages)
 
     existing_lessons_res = await db.execute(
         select(Lesson.telegram_message_id).where(Lesson.course_id == course.id)
@@ -372,10 +439,20 @@ async def import_or_sync_course(
 
         course.last_synced_message_id = max_seen_id
 
+    report(
+        95,
+        "Salvando no banco de dados...",
+        f"Persistindo {modules_created} módulo(s), {lessons_added} aula(s) e {attachments_added} anexo(s)...",
+    )
     course.last_synced_at = datetime.now(timezone.utc)
     await db.commit()
 
     if pending_thumbs:
+        report(
+            98,
+            "Agendando miniaturas...",
+            f"Baixando {len(pending_thumbs)} miniatura(s) em segundo plano...",
+        )
         task = asyncio.create_task(_download_lesson_thumbs_bg(course.id, pending_thumbs))
         _bg_thumb_tasks.add(task)
         task.add_done_callback(_bg_thumb_tasks.discard)

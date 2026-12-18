@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.auth import get_current_user, require_admin, user_can_access_course
 from app.config import settings
 from app.database import get_db
-from app.models import AppSettings, Course, Lesson, LessonAttachment, LessonNote, LessonProgress, User
+from app.models import AppSettings, Course, Lesson, LessonAttachment, LessonNote, LessonProgress, Module, User
 from app.schemas import (
     LessonUpdateRequest,
     NoteCreateRequest,
@@ -80,7 +80,7 @@ async def upload_lesson_thumbnail(
     if lesson.thumbnail_path and current_user.role != "ADMIN":
         return {"thumbnail_url": f"/api/media/thumbs/{lesson.thumbnail_path}"}
 
-    data = await file.read()
+    data = await file.read(512 * 1024 + 1)
     if not data or len(data) > 512 * 1024 or not _is_valid_image_bytes(data):
         raise HTTPException(status_code=400, detail="Miniatura inválida (envie JPG, PNG ou WebP até 512 KB)")
 
@@ -188,7 +188,11 @@ async def download_attachment(
     if not att or not att.telegram_message_id:
         raise HTTPException(status_code=404, detail="Anexo não encontrado")
 
-    lesson = (await db.execute(select(Lesson).where(Lesson.id == att.lesson_id))).scalar_one()
+    lesson = (
+        await db.execute(select(Lesson).where(Lesson.id == att.lesson_id))
+    ).scalar_one_or_none()
+    if not lesson or (lesson.is_hidden and current_user.role != "ADMIN"):
+        raise HTTPException(status_code=404, detail="Anexo não encontrado")
     course = await _load_course_or_404(db, lesson.course_id, current_user)
 
     chat_id = lesson.source_chat_id or course.telegram_chat_id
@@ -276,7 +280,11 @@ async def list_all_user_notes(
 ):
     stmt = (
         select(LessonNote)
-        .options(selectinload(LessonNote.lesson).selectinload(Lesson.course))
+        .options(
+            selectinload(LessonNote.lesson)
+            .selectinload(Lesson.course)
+            .selectinload(Course.allowed_users)
+        )
         .where(LessonNote.user_id == current_user.id)
         .order_by(LessonNote.created_at.desc())
     )
@@ -287,6 +295,8 @@ async def list_all_user_notes(
     items = []
     for n in notes:
         if not n.lesson or not n.lesson.course:
+            continue
+        if not user_can_access_course(n.lesson.course, current_user):
             continue
         if course_id and n.lesson.course_id != course_id:
             continue
@@ -398,10 +408,15 @@ async def delete_note(
 @router.post("/modules/{module_id}/offline")
 async def start_module_offline_cache(
     module_id: str,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await _assert_downloads_enabled(db)
+    mod = (await db.execute(select(Module).where(Module.id == module_id))).scalar_one_or_none()
+    if not mod:
+        raise HTTPException(status_code=404, detail="Módulo não encontrado")
+    await _load_course_or_404(db, mod.course_id, current_user)
+
     res = await db.execute(
         select(Lesson)
         .where(Lesson.module_id == module_id, Lesson.is_hidden == False)  # noqa: E712
@@ -432,13 +447,14 @@ async def start_module_offline_cache(
 @router.post("/{lesson_id}/offline")
 async def start_offline_cache(
     lesson_id: str,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     await _assert_downloads_enabled(db)
     lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
-    if not lesson:
+    if not lesson or (lesson.is_hidden and current_user.role != "ADMIN"):
         raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
     if lesson.is_cached_offline and lesson.local_file_path:
         if (settings.offline_path / lesson.local_file_path).exists():
             return {"lesson_id": lesson_id, "status": "completed", "percent": 100.0}
@@ -448,15 +464,16 @@ async def start_offline_cache(
 @router.get("/{lesson_id}/offline/status")
 async def offline_cache_status(
     lesson_id: str,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
+    if not lesson or (lesson.is_hidden and current_user.role != "ADMIN"):
+        raise HTTPException(status_code=404, detail="Aula não encontrada")
+    await _load_course_or_404(db, lesson.course_id, current_user)
     job = offline_jobs.get(lesson_id)
     if job:
         return job
-    lesson = (await db.execute(select(Lesson).where(Lesson.id == lesson_id))).scalar_one_or_none()
-    if not lesson:
-        raise HTTPException(status_code=404, detail="Aula não encontrada")
     return {
         "lesson_id": lesson_id,
         "status": "completed" if lesson.is_cached_offline else "idle",

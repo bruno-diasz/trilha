@@ -22,6 +22,7 @@ export function FlashcardsPanel({
   refreshKey = 0,
 }: FlashcardsPanelProps) {
   const [cards, setCards] = useState<FlashcardItem[]>([]);
+  const [loadedLessonId, setLoadedLessonId] = useState<string | null>(null);
   const [front, setFront] = useState("");
   const [back, setBack] = useState("");
   const [saving, setSaving] = useState(false);
@@ -32,11 +33,27 @@ export function FlashcardsPanel({
   const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     setEditingId(null);
     apiFetch<FlashcardItem[]>(`/api/flashcards?lesson_id=${lessonId}`)
-      .then(setCards)
-      .catch(() => setCards([]));
+      .then((data) => {
+        if (!cancelled) {
+          setCards(data);
+          setLoadedLessonId(lessonId);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCards([]);
+          setLoadedLessonId(lessonId);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [lessonId, refreshKey]);
+
+  const isLoadingCards = loadedLessonId !== lessonId;
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -176,8 +193,10 @@ export function FlashcardsPanel({
         </div>
       </form>
 
-      {cards.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-8 text-center">
+      {isLoadingCards ? (
+        <div className="py-8" aria-hidden="true" />
+      ) : cards.length === 0 ? (
+        <div className="content-reveal flex flex-col items-center justify-center py-8 text-center">
           <span className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)]">
             <Layers className="h-4 w-4" />
           </span>
@@ -186,7 +205,7 @@ export function FlashcardsPanel({
           </p>
         </div>
       ) : (
-        <div className="divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
+        <div className="content-reveal divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
           {cards.map((card) => (
             <div key={card.id} className="group p-3.5">
               {editingId === card.id ? (
