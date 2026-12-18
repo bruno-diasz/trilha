@@ -119,17 +119,21 @@ export default function LoginPage() {
 
       <SpotlightCard className="surface-card relative z-10 w-full max-w-[420px] bg-[var(--p-surface)]/92 p-8 shadow-2xl backdrop-blur-md">
         <div data-enter className="relative z-10">
-          <div className="mb-7 space-y-3">
+          <div className={needsSetup ? "mb-7 space-y-3" : "mb-7"}>
             <TrilhaLogo size={32} />
 
-            <BlurText
-              text={needsSetup ? "Criar conta admin" : "Entrar"}
-              className="text-2xl leading-tight text-white"
-            />
-            {needsSetup && (
-              <p className="text-xs text-[var(--p-muted)]">
-                Configure o primeiro acesso da plataforma.
-              </p>
+            {needsSetup ? (
+              <>
+                <BlurText
+                  text="Criar conta admin"
+                  className="text-2xl leading-tight text-white"
+                />
+                <p className="text-xs text-[var(--p-muted)]">
+                  Configure o primeiro acesso da plataforma.
+                </p>
+              </>
+            ) : (
+              <h1 className="sr-only">Entrar</h1>
             )}
           </div>
 
