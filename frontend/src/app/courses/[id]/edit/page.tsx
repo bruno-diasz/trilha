@@ -11,7 +11,6 @@ import {
   Eye,
   EyeOff,
   Image as ImageIcon,
-  Link2,
   Loader2,
   Plus,
   RotateCcw,
@@ -63,8 +62,24 @@ export default function EditCoursePage() {
   const [savingAll, setSavingAll] = useState(false);
   const [togglingArchive, setTogglingArchive] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [uploadingCover, setUploadingCover] = useState(false);
   const [coverUrlInput, setCoverUrlInput] = useState("");
+  const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
+  const [pendingCoverPreview, setPendingCoverPreview] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pendingCoverPreview) URL.revokeObjectURL(pendingCoverPreview);
+    };
+  }, [pendingCoverPreview]);
+
+  const clearPendingCover = useCallback(() => {
+    setCoverUrlInput("");
+    setPendingCoverFile(null);
+    setPendingCoverPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+  }, []);
 
   const syncDraftsFromCourse = useCallback((c: CourseDetail) => {
     setTitle(c.title);
@@ -88,7 +103,8 @@ export default function EditCoursePage() {
     }
     setModuleTitles(modMap);
     setLessonDrafts(lesMap);
-  }, []);
+    clearPendingCover();
+  }, [clearPendingCover]);
 
   const loadData = useCallback(async () => {
     const [c, tags, users] = await Promise.all([
@@ -113,6 +129,7 @@ export default function EditCoursePage() {
     if (!course) {
       return {
         courseChanged: false,
+        coverChanged: false,
         changedModules: [] as Array<{ id: string; title: string }>,
         changedLessons: [] as Array<{ id: string; patch: Partial<LessonDraft> }>,
         totalChanges: 0,
@@ -131,6 +148,8 @@ export default function EditCoursePage() {
       origTags !== currTags ||
       origMode !== accessMode ||
       (accessMode === "selected" && origAllowed !== currAllowed);
+
+    const coverChanged = Boolean(pendingCoverFile || coverUrlInput.trim().startsWith("http"));
 
     const changedModules: Array<{ id: string; title: string }> = [];
     const changedLessons: Array<{ id: string; patch: Partial<LessonDraft> }> = [];
@@ -155,9 +174,12 @@ export default function EditCoursePage() {
     }
 
     const totalChanges =
-      (courseChanged ? 1 : 0) + changedModules.length + changedLessons.length;
+      (courseChanged ? 1 : 0) +
+      (coverChanged ? 1 : 0) +
+      changedModules.length +
+      changedLessons.length;
 
-    return { courseChanged, changedModules, changedLessons, totalChanges };
+    return { courseChanged, coverChanged, changedModules, changedLessons, totalChanges };
   }, [
     course,
     title,
@@ -167,6 +189,8 @@ export default function EditCoursePage() {
     allowedUserIds,
     moduleTitles,
     lessonDrafts,
+    pendingCoverFile,
+    coverUrlInput,
   ]);
 
   useEffect(() => {
@@ -203,6 +227,35 @@ export default function EditCoursePage() {
     try {
       const tasks: Promise<unknown>[] = [];
 
+      if (diff.coverChanged) {
+        if (pendingCoverFile) {
+          tasks.push(
+            (async () => {
+              const formData = new FormData();
+              formData.append("file", pendingCoverFile);
+              const token = getToken();
+              const res = await fetch(`${API_BASE}/api/courses/${params.id}/cover`, {
+                method: "POST",
+                credentials: "include",
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                body: formData,
+              });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err?.detail || "Erro ao enviar capa");
+              }
+            })()
+          );
+        } else if (coverUrlInput.trim().startsWith("http")) {
+          tasks.push(
+            apiFetch(`/api/courses/${course.id}/cover-url`, {
+              method: "POST",
+              body: JSON.stringify({ url: coverUrlInput.trim() }),
+            })
+          );
+        }
+      }
+
       if (diff.courseChanged) {
         tasks.push(
           apiFetch(`/api/courses/${params.id}`, {
@@ -236,6 +289,7 @@ export default function EditCoursePage() {
       }
 
       await Promise.all(tasks);
+      clearViewCache();
       await loadData();
       setStatusMsg("Todas as alterações foram salvas.");
       setTimeout(() => setStatusMsg(null), 2500);
@@ -265,23 +319,25 @@ export default function EditCoursePage() {
     });
   }
 
-  async function handleCoverUrlApply() {
-    if (!course || !coverUrlInput.trim()) return;
-    setUploadingCover(true);
-    setStatusMsg(null);
-    try {
-      await apiFetch(`/api/courses/${course.id}/cover-url`, {
-        method: "POST",
-        body: JSON.stringify({ url: coverUrlInput.trim() }),
-      });
-      setCoverUrlInput("");
-      await loadData();
-      setStatusMsg("Capa do curso atualizada.");
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Erro ao baixar imagem da URL.");
-    } finally {
-      setUploadingCover(false);
-    }
+  function handleCoverFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCoverUrlInput("");
+    setPendingCoverFile(file);
+    setPendingCoverPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(file);
+    });
+    e.target.value = "";
+  }
+
+  function handleCoverUrlSelect(url: string) {
+    setPendingCoverFile(null);
+    setPendingCoverPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setCoverUrlInput(url);
   }
 
   async function handleToggleArchive() {
@@ -318,36 +374,6 @@ export default function EditCoursePage() {
     await apiFetch(`/api/courses/${params.id}`, { method: "DELETE" });
     clearViewCache();
     router.replace("/");
-  }
-
-  async function handleCoverUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingCover(true);
-    setStatusMsg(null);
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const token = getToken();
-      const res = await fetch(`${API_BASE}/api/courses/${params.id}/cover`, {
-        method: "POST",
-        credentials: "include",
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: formData,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err?.detail || "Erro ao enviar capa");
-      }
-      await loadData();
-      setStatusMsg("Capa atualizada.");
-      setTimeout(() => setStatusMsg(null), 2500);
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Erro ao enviar capa.");
-    } finally {
-      setUploadingCover(false);
-      e.target.value = "";
-    }
   }
 
   if (user && user.role !== "ADMIN") {
@@ -434,9 +460,12 @@ export default function EditCoursePage() {
       <form onSubmit={handleSaveAll} className="surface-card space-y-5 p-4 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] sm:w-56 shrink-0">
-            {mediaUrl(course.cover_url) ? (
+            {pendingCoverPreview || (coverUrlInput.trim().startsWith("http") ? coverUrlInput.trim() : null) || mediaUrl(course.cover_url) ? (
               <img
-                src={mediaUrl(course.cover_url)!}
+                src={
+                  pendingCoverPreview ||
+                  (coverUrlInput.trim().startsWith("http") ? coverUrlInput.trim() : mediaUrl(course.cover_url)!)
+                }
                 alt={`Capa de ${course.title}`}
                 className="h-full w-full object-cover"
               />
@@ -445,6 +474,11 @@ export default function EditCoursePage() {
                 <ImageIcon className="h-6 w-6" />
               </div>
             )}
+            {diff.coverChanged && (
+              <span className="font-mono-num absolute left-2 top-2 rounded-[5px] bg-[var(--p-accent)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--p-accent-ink)]">
+                Prévia
+              </span>
+            )}
           </div>
 
           <div className="min-w-0 flex-1 space-y-3">
@@ -452,17 +486,17 @@ export default function EditCoursePage() {
               <div>
                 <p className="text-xs font-medium text-white">Capa do curso</p>
                 <p className="text-xs text-[var(--p-muted)]">
-                  Busque uma imagem abaixo ou envie um arquivo do computador (JPG, PNG ou WebP).
+                  Busque uma imagem abaixo ou selecione um arquivo do computador (JPG, PNG ou WebP). Clique em Salvar alterações para aplicar.
                 </p>
               </div>
               <label className="btn-secondary !min-h-[34px] inline-flex shrink-0 cursor-pointer text-xs">
                 <Upload className="h-3.5 w-3.5" />
-                {uploadingCover ? "Enviando..." : "Enviar arquivo"}
+                Escolher arquivo
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
-                  onChange={handleCoverUpload}
-                  disabled={uploadingCover}
+                  onChange={handleCoverFileSelect}
+                  disabled={savingAll}
                   className="sr-only"
                 />
               </label>
@@ -471,22 +505,10 @@ export default function EditCoursePage() {
             <CoverImagePicker
               initialQuery={title || course.title}
               selectedUrl={coverUrlInput}
-              onSelectUrl={setCoverUrlInput}
-              disabled={uploadingCover}
+              onSelectUrl={handleCoverUrlSelect}
+              disabled={savingAll}
               columns={5}
             />
-
-            {coverUrlInput.trim().startsWith("http") && (
-              <button
-                type="button"
-                onClick={handleCoverUrlApply}
-                disabled={uploadingCover}
-                className="btn-primary !min-h-[34px] text-xs"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                {uploadingCover ? "Aplicando capa..." : "Aplicar imagem selecionada"}
-              </button>
-            )}
           </div>
         </div>
 
