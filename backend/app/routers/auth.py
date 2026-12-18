@@ -318,8 +318,9 @@ async def get_user_courses_progress(
                     completed += 1
                 if p.position_seconds > 0 or p.is_completed:
                     any_started = True
-                if p.updated_at and (last_watched is None or p.updated_at > last_watched):
-                    last_watched = p.updated_at
+                ts = p.last_watched_at or p.completed_at
+                if ts and (last_watched is None or ts > last_watched):
+                    last_watched = ts
 
         pct = round((completed / total) * 100, 1) if total > 0 else 0.0
         if total > 0 and completed == total:
