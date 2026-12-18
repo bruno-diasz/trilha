@@ -27,6 +27,11 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, getToken, Lesson, lessonStreamUrl } from "@/lib/api";
+import {
+  getFullscreenElement,
+  toggleElementFullscreen,
+  unlockOrientation,
+} from "@/lib/fullscreen";
 import { MarkdownText } from "@/components/MarkdownText";
 import { formatDuration } from "@/lib/format";
 import { setWatchingActivity } from "@/lib/presence";
@@ -247,11 +252,18 @@ export function VideoPlayer({
 
   useEffect(() => {
     function onFsChange() {
-      setIsFullscreen(Boolean(document.fullscreenElement));
+      const active = Boolean(getFullscreenElement());
+      setIsFullscreen(active);
+      if (!active) unlockOrientation();
       scheduleHideControls();
     }
     document.addEventListener("fullscreenchange", onFsChange);
-    return () => document.removeEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      unlockOrientation();
+    };
   }, [scheduleHideControls]);
 
   useEffect(() => {
@@ -357,11 +369,7 @@ export function VideoPlayer({
   }, [scheduleHideControls]);
 
   const toggleFullscreen = useCallback(() => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      (playerContainerRef.current || videoRef.current)?.requestFullscreen().catch(() => {});
-    }
+    void toggleElementFullscreen(playerContainerRef.current, videoRef.current);
   }, []);
 
   const togglePiP = useCallback(async () => {
@@ -646,7 +654,9 @@ export function VideoPlayer({
           }
         }}
         className={`group/player relative aspect-video w-full overflow-hidden rounded-[10px] border border-[var(--p-border)] bg-black select-none ${
-          isFullscreen ? "rounded-none border-0" : ""
+          isFullscreen
+            ? "!aspect-auto h-screen w-screen max-h-none rounded-none border-0"
+            : "max-h-[80dvh]"
         } ${!showHud && isPlaying ? "cursor-none" : ""}`}
       >
         {!lesson.is_browser_playable || playbackError ? (

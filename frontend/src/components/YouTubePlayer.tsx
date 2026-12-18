@@ -24,6 +24,11 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, Lesson } from "@/lib/api";
+import {
+  getFullscreenElement,
+  toggleElementFullscreen,
+  unlockOrientation,
+} from "@/lib/fullscreen";
 import { MarkdownText } from "@/components/MarkdownText";
 import { TimelineMarker } from "@/components/VideoPlayer";
 import { formatDuration } from "@/lib/format";
@@ -248,9 +253,18 @@ export function YouTubePlayer({
   }, [lesson.id, lesson.progress.is_completed, lesson.duration_seconds, lesson.progress.position_seconds]);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const active = Boolean(getFullscreenElement());
+      setIsFullscreen(active);
+      if (!active) unlockOrientation();
+    };
     document.addEventListener("fullscreenchange", onFsChange);
-    return () => document.removeEventListener("fullscreenchange", onFsChange);
+    document.addEventListener("webkitfullscreenchange", onFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      document.removeEventListener("webkitfullscreenchange", onFsChange);
+      unlockOrientation();
+    };
   }, []);
 
   useEffect(() => {
@@ -537,13 +551,8 @@ export function YouTubePlayer({
   );
 
   const toggleFullscreen = useCallback(async () => {
-    const el = containerRef.current;
-    if (!el) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen().catch(() => {});
-    } else {
-      await el.requestFullscreen().catch(() => {});
-    }
+    const iframe = mountRef.current?.querySelector("iframe") as HTMLElement | null;
+    await toggleElementFullscreen(containerRef.current ?? iframe);
   }, []);
 
   const openQuickNote = useCallback((mode: "note" | "flashcard" = "note") => {
@@ -705,7 +714,9 @@ export function YouTubePlayer({
           if (isPlaying) setControlsVisible(false);
         }}
         className={`group relative aspect-video w-full overflow-hidden rounded-[10px] border border-[var(--p-border)] bg-black select-none ${
-          isFullscreen ? "!aspect-auto h-screen w-screen rounded-none border-0" : ""
+          isFullscreen
+            ? "!aspect-auto h-screen w-screen max-h-none rounded-none border-0"
+            : "max-h-[80dvh]"
         }`}
       >
         {/* YouTube IFrame container — absolute inset-0 ensures 100% height inside aspect-video */}
