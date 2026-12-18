@@ -136,6 +136,81 @@ def test_parse_split_index_with_submodules():
     assert [l.lesson_code for l in modules[1].lessons] == ["#F003"]
 
 
+def test_parse_three_level_nested_index_without_spaces():
+    index_text = """26 - WordPress-ZP
+=23 - Vendas
+==6 - Como fechar uma venda
+#F001 #F002
+==7 - Objecoes
+#F003
+=24 - Trafego
+#F004"""
+
+    messages = [
+        RawTelegramMessage(message_id=i, text=f"#F00{i} Aula {i}", has_video=True, file_name=f"v{i}.mp4")
+        for i in range(1, 5)
+    ]
+    messages.append(RawTelegramMessage(message_id=50, text=index_text))
+
+    modules = parse_course_messages(messages)
+    assert [m.title for m in modules] == [
+        "26 - WordPress-ZP · 23 - Vendas · 6 - Como fechar uma venda",
+        "26 - WordPress-ZP · 23 - Vendas · 7 - Objecoes",
+        "26 - WordPress-ZP · 24 - Trafego",
+    ]
+    assert [l.lesson_code for l in modules[0].lessons] == ["#F001", "#F002"]
+    assert [l.lesson_code for l in modules[1].lessons] == ["#F003"]
+    assert [l.lesson_code for l in modules[2].lessons] == ["#F004"]
+
+
+def test_parse_embedded_caption_hierarchy_with_master_and_uploader_tag():
+    messages = [
+        RawTelegramMessage(
+            message_id=1,
+            text=(
+                "#A001 [iAzazelOfc] - master\n\n"
+                "[iAzazelOfc] - 01 - Introdução e Informações Importantes\n"
+                "=[iAzazelOfc] - 1. 001 - Boas-vindas e recados importantes [NÃO PULAR]"
+            ),
+            has_video=True,
+            file_name="master.mp4",
+        ),
+        RawTelegramMessage(
+            message_id=2,
+            text=(
+                "#A002 [iAzazelOfc] - master\n\n"
+                "[iAzazelOfc] - 01 - Introdução e Informações Importantes\n"
+                "=[iAzazelOfc] - 2. 002 - Como estudar o curso"
+            ),
+            has_video=True,
+            file_name="master.mp4",
+        ),
+        RawTelegramMessage(
+            message_id=3,
+            text=(
+                "#A003 [iAzazelOfc] - master\n\n"
+                "[iAzazelOfc] - 02 - Fundamentos\n"
+                "=[iAzazelOfc] - 01 - Ambiente\n"
+                "==[iAzazelOfc] - 1. Instalando ferramentas"
+            ),
+            has_video=True,
+            file_name="master.mp4",
+        ),
+    ]
+
+    modules = parse_course_messages(messages)
+    assert [m.title for m in modules] == [
+        "01 - Introdução e Informações Importantes",
+        "02 - Fundamentos · 01 - Ambiente",
+    ]
+    assert modules[0].lessons[0].lesson_code == "#A001"
+    assert modules[0].lessons[0].title == "1. 001 - Boas-vindas e recados importantes [NÃO PULAR]"
+    assert modules[0].lessons[1].lesson_code == "#A002"
+    assert modules[0].lessons[1].title == "2. 002 - Como estudar o curso"
+    assert modules[1].lessons[0].lesson_code == "#A003"
+    assert modules[1].lessons[0].title == "1. Instalando ferramentas"
+
+
 def test_browser_playability():
     assert is_browser_playable("video/mp4", "aula.mp4") is True
     assert is_browser_playable("video/webm", "aula.webm") is True

@@ -22,6 +22,12 @@ NUMERIC_PREFIX_REGEX = re.compile(
     re.IGNORECASE,
 )
 
+# Uploader watermark prefix at start of a line, e.g. "[iAzazelOfc] - ", "[@Canal] - "
+UPLOADER_PREFIX_REGEX = re.compile(r"^\[[^\]]{2,35}\]\s*[\-\–\—\|:]\s*")
+
+# Generic video filenames from HLS/Vimeo/Hotmart rippers where the real title is in the caption hierarchy
+GENERIC_VIDEO_TITLES = {"master", "index", "video", "playlist", "chunklist", "stream", "aula"}
+
 # Index header lines like "= 01. Comece por aqui", "== 02.1 Submódulo", "📂 Módulo 1"
 INDEX_EQ_HEADER_REGEX = re.compile(r"^(=+)\s*(.+)$")
 INDEX_FOLDER_HEADER_REGEX = re.compile(r"^(?:[📂📁📌📦📚🗂️▸▪🔹🔸•]+)\s*(.+)$")
@@ -52,6 +58,12 @@ def clean_text(text: str) -> str:
         return ""
     cleaned = INVISIBLE_CHARS_REGEX.sub("", text)
     return unicodedata.normalize("NFC", cleaned)
+
+
+def strip_uploader_prefix(text: str) -> str:
+    if not text:
+        return ""
+    return UPLOADER_PREFIX_REGEX.sub("", text.strip()).strip()
 
 
 def normalize_code(code: Optional[str]) -> Optional[str]:
@@ -173,39 +185,52 @@ def is_module_separator(text: str) -> Optional[str]:
     return None
 
 
-def _parse_index_header_line(line: str) -> Optional[tuple[int, str]]:
+def _parse_index_header_line(line: str, next_line: Optional[str] = None) -> Optional[tuple[int, str]]:
     """
     Returns (level, clean_title) if a line inside an index message looks like a
     module/sub-module header, otherwise None.
-    Level 1 = main module (`= ...`), Level 2+ = submodule (`== ...`).
+    Level 0 = root section without `=` (e.g. `26 - WordPress-ZP`),
+    Level 1 = `= ...`, Level 2 = `== ...`, Level 3 = `=== ...`, etc.
     """
     s = line.strip()
     if not s or s.startswith("#"):
         return None
 
-    # 1) "= 01. Comece por aqui" or "== 02.1 Submódulo"
+    # 1) "= 01. Comece por aqui", "=23 - Vendas", "==6 - Como fechar uma venda", "=[iAzazelOfc] - ..."
     eq = INDEX_EQ_HEADER_REGEX.match(s)
     if eq:
         level = len(eq.group(1))
-        title = eq.group(2).strip(" =-")
+        title = strip_uploader_prefix(eq.group(2).strip(" =-"))
         if title:
             return level, title
 
     # 2) "📂 01. Comece por aqui" / "📁 Módulo 1"
     folder = INDEX_FOLDER_HEADER_REGEX.match(s)
     if folder:
-        title = folder.group(1).strip()
+        title = strip_uploader_prefix(folder.group(1).strip())
         if title and not title.startswith("#"):
-            return 1, title
+            return 0, title
 
-    # 3) Explicit "Módulo 01 - ..." or "01. Nome do Módulo" (only without inline hashtags)
-    if not INDEX_HASHTAG_REGEX.search(s):
-        if MODULE_HEADER_REGEX.search(s):
-            return 1, re.sub(r"^[=\-_*~•\s]+|[=\-_*~•\s]+$", "", s).strip()
-        if re.match(r"^\d{1,3}[\.\-\)]\s+\S+", s) and len(s) <= 140:
-            return 1, s
+    # 3) Explicit "Módulo 01 - ..." or "26 - WordPress-ZP" / "01. Nome" (without inline hashtags)
+    if not INDEX_HASHTAG_REGEX.search(s) and "http" not in s.lower():
+        clean_s = strip_uploader_prefix(s)
+        if MODULE_HEADER_REGEX.search(clean_s):
+            return 0, re.sub(r"^[=\-_*~•\s]+|[=\-_*~•\s]+$", "", clean_s).strip()
+        if re.match(r"^\d{1,3}\s*[\.\-\–\—\)]\s*\S+", clean_s) and len(clean_s) <= 140:
+            return 0, clean_s
+        # Plain text root title immediately followed by `=...` or lesson hashtags
+        if (
+            next_line
+            and len(clean_s) <= 120
+            and (INDEX_EQ_HEADER_REGEX.match(next_line) or INDEX_HASHTAG_REGEX.search(next_line))
+        ):
+            return 0, clean_s
 
     return None
+
+
+def _format_level_stack(level_stack: dict[int, str]) -> str:
+    return " · ".join(level_stack[k] for k in sorted(level_stack.keys()))
 
 
 def extract_index_modules(messages: list[RawTelegramMessage]) -> list[IndexModuleEntry]:
@@ -244,7 +269,8 @@ def extract_index_modules(messages: list[RawTelegramMessage]) -> list[IndexModul
         msg_entries: list[IndexModuleEntry] = []
         local_entry = current_entry
 
-        for line in lines:
+        for idx, line in enumerate(lines):
+            next_line = lines[idx + 1] if idx + 1 < len(lines) else None
             # Check if the line is primarily a list of lesson hashtags (e.g. "#F002 #F003 #F004")
             codes = [normalize_code(c) for c in INDEX_HASHTAG_REGEX.findall(line)]
             codes = [c for c in codes if c]
@@ -258,7 +284,7 @@ def extract_index_modules(messages: list[RawTelegramMessage]) -> list[IndexModul
                 continue
 
             # Check if the line is a module/sub-module heading
-            header = _parse_index_header_line(line)
+            header = _parse_index_header_line(line, next_line=next_line)
             if header:
                 level, title = header
                 level_stack[level] = title
@@ -266,10 +292,7 @@ def extract_index_modules(messages: list[RawTelegramMessage]) -> list[IndexModul
                 for deeper in [k for k in level_stack if k > level]:
                     del level_stack[deeper]
 
-                if level > 1 and 1 in level_stack:
-                    full_title = f"{level_stack[1]} · {title}"
-                else:
-                    full_title = title
+                full_title = _format_level_stack(level_stack)
 
                 local_entry = IndexModuleEntry(
                     title=full_title[:250],
@@ -287,7 +310,7 @@ def extract_index_modules(messages: list[RawTelegramMessage]) -> list[IndexModul
                     level_stack[level] = title
                     for deeper in [k for k in level_stack if k > level]:
                         del level_stack[deeper]
-                    full_title = f"{level_stack[1]} · {title}" if level > 1 and 1 in level_stack else title
+                    full_title = _format_level_stack(level_stack)
                     local_entry = IndexModuleEntry(
                         title=full_title[:250],
                         lesson_codes=list(dict.fromkeys(codes)),
@@ -333,6 +356,7 @@ def extract_lesson_code_and_title(caption: str, file_name: Optional[str]) -> tup
     if code and title:
         title = re.sub(re.escape(code), "", title, count=1).strip()
         title = re.sub(r"^[\s\-\–\—\:\|\.\)_]+", "", title).strip()
+    title = strip_uploader_prefix(title)
 
     # If removing the code left the first line empty, try the second line of caption or filename
     if not title and caption_clean:
@@ -359,6 +383,49 @@ def extract_lesson_code_and_title(caption: str, file_name: Optional[str]) -> tup
         title = f"Aula {code}" if code else "Aula sem título"
 
     return code, title[:250]
+
+
+def extract_caption_hierarchy(caption: str, current_title: str) -> tuple[Optional[str], str]:
+    """
+    Detects folder/module hierarchy embedded inside a video's own caption, e.g.:
+
+        #A001 [iAzazelOfc] - master
+
+        [iAzazelOfc] - 01 - Introdução e Informações Importantes
+        =[iAzazelOfc] - 1. 001 - Boas-vindas e recados importantes [NÃO PULAR]
+
+    Returns (embedded_module_title_or_None, resolved_lesson_title).
+    """
+    cleaned = clean_text(caption or "").strip()
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None, current_title
+
+    body_lines = lines[1:]
+    # Only trigger when the caption body contains explicit `=` hierarchy lines
+    if not any(INDEX_EQ_HEADER_REGEX.match(ln) for ln in body_lines):
+        return None, current_title
+
+    hierarchy: list[tuple[int, str]] = []
+    for idx, ln in enumerate(body_lines):
+        nxt = body_lines[idx + 1] if idx + 1 < len(body_lines) else None
+        parsed = _parse_index_header_line(ln, next_line=nxt)
+        if parsed:
+            hierarchy.append(parsed)
+
+    if not hierarchy:
+        return None, current_title
+
+    is_generic = current_title.strip().lower() in GENERIC_VIDEO_TITLES or current_title.startswith("Aula #")
+    if is_generic and len(hierarchy) >= 2:
+        # Last hierarchy level is the real lesson title; previous levels form the module path
+        resolved_title = hierarchy[-1][1][:250]
+        module_title = " · ".join(item[1] for item in hierarchy[:-1])[:250]
+        return module_title, resolved_title
+
+    # Non-generic lesson title: entire hierarchy represents the module path
+    module_title = " · ".join(item[1] for item in hierarchy)[:250]
+    return module_title, current_title
 
 
 def extract_urls(text: str) -> list[str]:
@@ -434,6 +501,7 @@ def parse_course_messages(
     2) Inline text separator messages placed between video lessons
     """
     modules: list[ParsedModule] = []
+    modules_by_title: dict[str, ParsedModule] = {}
     all_lessons: list[ParsedLesson] = []
     current_module: Optional[ParsedModule] = None
     last_lesson: Optional[ParsedLesson] = None
@@ -446,10 +514,20 @@ def parse_course_messages(
             modules.append(current_module)
         return current_module
 
+    def get_or_create_named_module(mod_title: str) -> ParsedModule:
+        existing = modules_by_title.get(mod_title)
+        if existing is not None:
+            return existing
+        mod = ParsedModule(title=mod_title)
+        modules.append(mod)
+        modules_by_title[mod_title] = mod
+        return mod
+
     for msg in messages:
         if is_video_message(msg):
-            mod = ensure_module()
             code, title = extract_lesson_code_and_title(msg.text, msg.file_name)
+            embedded_mod_title, title = extract_caption_hierarchy(msg.text, title)
+            mod = get_or_create_named_module(embedded_mod_title) if embedded_mod_title else ensure_module()
             lesson = ParsedLesson(
                 telegram_message_id=msg.message_id,
                 lesson_code=code,

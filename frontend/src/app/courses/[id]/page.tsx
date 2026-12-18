@@ -6,11 +6,15 @@ import { useParams, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Download,
   ExternalLink,
   FileText,
   HardDrive,
+  LayoutGrid,
   Link2,
+  List,
   Pencil,
   Play,
   RefreshCw,
@@ -70,6 +74,17 @@ export default function CoursePlayerPage() {
   const [resettingProgress, setResettingProgress] = useState(false);
   const activeLessonItemRef = useRef<HTMLButtonElement | null>(null);
   const [overviewTab, setOverviewTab] = useState<"lessons" | "materials">("lessons");
+  const [overviewLayout, setOverviewLayout] = useState<"grid" | "list">(() => {
+    if (typeof window === "undefined") return "grid";
+    return localStorage.getItem("trilha_overview_layout") === "list" ? "list" : "grid";
+  });
+
+  function changeOverviewLayout(next: "grid" | "list") {
+    setOverviewLayout(next);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("trilha_overview_layout", next);
+    }
+  }
   const [playerTab, setPlayerTab] = useState<"description" | "materials" | "notes" | "flashcards">("description");
   const [autoStartVideo, setAutoStartVideo] = useState<boolean>(Boolean(searchParams.get("play")));
 
@@ -577,26 +592,82 @@ export default function CoursePlayerPage() {
             </div>
 
             {overviewTab === "lessons" && (
-              <div className="relative mb-2 w-full sm:w-64">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--p-muted)]" />
-                <input
-                  type="search"
-                  aria-label="Filtrar aulas deste curso"
-                  value={lessonFilter}
-                  onChange={(e) => setLessonFilter(e.target.value)}
-                  placeholder="Filtrar aulas ou #F001..."
-                  className="field-input !min-h-[34px] !pl-8 !pr-8 text-xs"
-                />
-                {lessonFilter && (
+              <div className="mb-2 flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                {filteredModules.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => setLessonFilter("")}
-                    aria-label="Limpar filtro"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--p-muted)] hover:text-white"
+                    onClick={() => {
+                      const allCollapsed = filteredModules.every((m) => !!collapsedModules[m.id]);
+                      const next: Record<string, boolean> = { ...collapsedModules };
+                      for (const m of filteredModules) {
+                        next[m.id] = !allCollapsed;
+                      }
+                      setCollapsedModules(next);
+                    }}
+                    className="btn-secondary !min-h-[34px] !px-2.5 text-xs"
                   >
-                    <X className="h-3.5 w-3.5" />
+                    {filteredModules.every((m) => !!collapsedModules[m.id])
+                      ? "Expandir todos"
+                      : "Recolher todos"}
                   </button>
                 )}
+
+                <div
+                  className="inline-flex rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] p-0.5"
+                  role="group"
+                  aria-label="Layout das aulas"
+                >
+                  <button
+                    type="button"
+                    onClick={() => changeOverviewLayout("grid")}
+                    aria-label="Visualização em grade"
+                    title="Grade"
+                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-[6px] px-2 text-xs font-medium transition cursor-pointer ${
+                      overviewLayout === "grid"
+                        ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                        : "text-[var(--p-muted)] hover:text-white"
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Grade</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => changeOverviewLayout("list")}
+                    aria-label="Visualização em lista"
+                    title="Lista"
+                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-[6px] px-2 text-xs font-medium transition cursor-pointer ${
+                      overviewLayout === "list"
+                        ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                        : "text-[var(--p-muted)] hover:text-white"
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Lista</span>
+                  </button>
+                </div>
+
+                <div className="relative min-w-[180px] flex-1 sm:w-60 sm:flex-none">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--p-muted)]" />
+                  <input
+                    type="search"
+                    aria-label="Filtrar aulas deste curso"
+                    value={lessonFilter}
+                    onChange={(e) => setLessonFilter(e.target.value)}
+                    placeholder="Filtrar aulas ou #F001..."
+                    className="field-input !min-h-[34px] !pl-8 !pr-8 text-xs"
+                  />
+                  {lessonFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setLessonFilter("")}
+                      aria-label="Limpar filtro"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--p-muted)] hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -608,18 +679,107 @@ export default function CoursePlayerPage() {
               Nenhuma aula encontrada para &ldquo;{lessonFilter}&rdquo;.
             </div>
           ) : (
-            <div className="space-y-10">
-              {filteredModules.map((mod) => (
+            <div className="space-y-6">
+              {filteredModules.map((mod) => {
+                const isCollapsed = !!collapsedModules[mod.id] && !lessonFilter.trim();
+                return (
                 <section key={mod.id} className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--p-border)] pb-2.5">
-                    <div className="flex items-baseline gap-3">
-                      <h2 className="text-base font-medium text-white">{mod.title}</h2>
-                      <span className="font-mono-num shrink-0 text-xs text-[var(--p-muted)]">
-                        {mod.completed_lessons}/{mod.total_lessons} aulas
-                      </span>
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))
+                    }
+                    className="group flex w-full items-center justify-between gap-3 border-b border-[var(--p-border)] pb-2.5 text-left transition hover:border-[var(--p-border-strong)] cursor-pointer"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {isCollapsed ? (
+                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--p-muted)] transition group-hover:text-white" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--p-muted)] transition group-hover:text-white" />
+                      )}
+                      <h2 className="truncate text-base font-medium text-white group-hover:text-[var(--p-accent)]">
+                        {mod.title}
+                      </h2>
                     </div>
-                  </div>
+                    <span className="font-mono-num shrink-0 text-xs text-[var(--p-muted)]">
+                      {mod.completed_lessons}/{mod.total_lessons} aulas
+                    </span>
+                  </button>
 
+                  {!isCollapsed && (
+                    overviewLayout === "list" ? (
+                      <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
+                        {mod.lessons.map((lesson) => {
+                          const isActive = lesson.id === activeLessonId;
+                          const pct = lesson.progress.is_completed
+                            ? 100
+                            : lesson.duration_seconds > 0
+                            ? Math.min(100, Math.round((lesson.progress.position_seconds / lesson.duration_seconds) * 100))
+                            : 0;
+                          return (
+                            <button
+                              key={lesson.id}
+                              type="button"
+                              onClick={() => openLessonInPlayer(lesson.id, true)}
+                              className={`group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition cursor-pointer ${
+                                isActive
+                                  ? "bg-[var(--p-accent)]/10 text-white"
+                                  : "text-white/85 hover:bg-white/[0.03]"
+                              }`}
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <span
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+                                    lesson.progress.is_completed
+                                      ? "border-[var(--p-accent)] bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+                                      : isActive
+                                      ? "border-[var(--p-accent)] text-[var(--p-accent)]"
+                                      : "border-white/25 text-transparent group-hover:border-white/50"
+                                  }`}
+                                >
+                                  {lesson.progress.is_completed ? (
+                                    <Check className="h-3 w-3 stroke-[3]" />
+                                  ) : (
+                                    <Play className="ml-0.5 h-2.5 w-2.5 fill-current" />
+                                  )}
+                                </span>
+
+                                {lesson.lesson_code && (
+                                  <span className="font-mono-num shrink-0 rounded-[5px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
+                                    {lesson.lesson_code}
+                                  </span>
+                                )}
+
+                                <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-[var(--p-accent)]">
+                                  {lesson.title}
+                                </span>
+                              </div>
+
+                              <div className="font-mono-num flex shrink-0 items-center gap-3 text-xs text-[var(--p-muted)]">
+                                {lesson.is_cached_offline && (
+                                  <span className="hidden items-center gap-1 text-[11px] text-[var(--p-accent)] sm:inline-flex">
+                                    <HardDrive className="h-3 w-3" />
+                                    Offline
+                                  </span>
+                                )}
+                                {pct > 0 && pct < 100 && (
+                                  <div className="hidden h-1 w-14 overflow-hidden rounded-full bg-white/10 sm:block">
+                                    <div
+                                      className="h-full bg-[var(--p-accent)]"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                )}
+                                {lesson.duration_seconds > 0 && (
+                                  <span>{formatDuration(lesson.duration_seconds)}</span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                     {mod.lessons.map((lesson) => {
                       const lessonThumb = mediaUrl(lesson.thumbnail_url);
@@ -710,8 +870,11 @@ export default function CoursePlayerPage() {
                       );
                     })}
                   </div>
+                    )
+                  )}
                 </section>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

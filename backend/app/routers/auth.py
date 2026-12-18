@@ -96,37 +96,40 @@ async def login(
         )
 
     if not verify_password(body.password, user.password_hash):
-        user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
-        should_block = False
-        if user.failed_login_attempts >= 3:
-            if user.role == "ADMIN":
-                admin_count = (
-                    await db.execute(
-                        select(func.count(User.id)).where(
-                            User.role == "ADMIN", User.is_blocked == False  # noqa: E712
-                        )
+        can_be_blocked = True
+        if user.role == "ADMIN":
+            admin_count = (
+                await db.execute(
+                    select(func.count(User.id)).where(
+                        User.role == "ADMIN", User.is_blocked == False  # noqa: E712
                     )
-                ).scalar_one()
-                should_block = admin_count > 1
-            else:
-                should_block = True
+                )
+            ).scalar_one()
+            can_be_blocked = admin_count > 1
 
-        if should_block:
-            user.is_blocked = True
+        if can_be_blocked:
+            user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+            if user.failed_login_attempts >= 3:
+                user.is_blocked = True
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Conta bloqueada após 3 tentativas incorretas. Peça ao administrador para liberar.",
+                )
+
             await db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Conta bloqueada após 3 tentativas incorretas. Peça ao administrador para liberar.",
+            remaining = max(0, 3 - user.failed_login_attempts)
+            msg = (
+                f"Usuário ou senha incorretos ({remaining} tentativa(s) restante(s))"
+                if remaining > 0
+                else "Usuário ou senha incorretos"
             )
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=msg)
 
-        await db.commit()
-        remaining = max(0, 3 - user.failed_login_attempts)
-        msg = (
-            f"Usuário ou senha incorretos ({remaining} tentativa(s) restante(s))"
-            if remaining > 0
-            else "Usuário ou senha incorretos"
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuário ou senha incorretos",
         )
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=msg)
 
     user.failed_login_attempts = 0
     user.last_seen_at = datetime.now(timezone.utc)
