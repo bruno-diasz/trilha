@@ -557,9 +557,9 @@ export default function ReviewPage() {
   if (loading || !user) return null;
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
+    <div className="mx-auto w-full max-w-[1360px] space-y-6 px-4 py-6 sm:space-y-8 sm:px-8 sm:py-10">
       {/* Header */}
-      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
+      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-6 sm:pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="shrink-0 space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             {stats
@@ -596,7 +596,7 @@ export default function ReviewPage() {
             onClick={handleExportAnkiCsv}
             disabled={allCards.length === 0}
             title="Exportar CSV compatível com o Anki"
-            className="btn-secondary shrink-0"
+            className="btn-secondary flex-1 shrink-0 sm:flex-none"
           >
             <Download className="h-4 w-4" />
             Exportar Anki
@@ -606,7 +606,7 @@ export default function ReviewPage() {
             type="button"
             onClick={() => setShowCreateModal(true)}
             disabled={courses.length === 0}
-            className="btn-primary shrink-0"
+            className="btn-primary flex-1 shrink-0 sm:flex-none"
           >
             <Plus className="h-4 w-4" />
             Novo card
@@ -806,7 +806,7 @@ export default function ReviewPage() {
                       className="btn-primary w-full"
                     >
                       Mostrar resposta
-                      <span className="font-mono-num ml-1 rounded bg-black/15 px-1.5 py-0.5 text-[10px]">
+                      <span className="font-mono-num ml-1 hidden rounded bg-black/15 px-1.5 py-0.5 text-[10px] sm:inline">
                         Espaço
                       </span>
                     </button>
@@ -818,7 +818,7 @@ export default function ReviewPage() {
                         className="flex flex-col items-center justify-center rounded-[8px] border border-amber-400/35 bg-amber-500/10 py-2.5 text-amber-200 transition hover:bg-amber-500/20 cursor-pointer"
                       >
                         <span className="text-xs font-semibold">
-                          Rever depois <span className="font-mono-num opacity-60">(1)</span>
+                          Rever depois <span className="font-mono-num hidden opacity-60 sm:inline">(1)</span>
                         </span>
                         <span className="font-mono-num mt-0.5 text-[10px] opacity-75">
                           Volta no fim da fila
@@ -856,7 +856,7 @@ export default function ReviewPage() {
                         >
                           <span className="text-xs font-semibold">
                             {opt.label}{" "}
-                            <span className="font-mono-num opacity-60">({opt.key})</span>
+                            <span className="font-mono-num hidden opacity-60 sm:inline">({opt.key})</span>
                           </span>
                           <span className="font-mono-num mt-0.5 text-[10px] opacity-75">
                             {previewNextInterval(activeCard, opt.q)}
@@ -1067,7 +1067,7 @@ export default function ReviewPage() {
                       onClick={() => openEditModal(card)}
                       aria-label="Editar flashcard"
                       title="Editar"
-                      className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+                      className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition hover:text-white sm:h-auto sm:w-auto sm:p-1 cursor-pointer"
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
@@ -1076,7 +1076,7 @@ export default function ReviewPage() {
                       onClick={() => handleDeleteCard(card.id)}
                       aria-label={isConfirmingDelete ? "Confirmar exclusão do flashcard" : "Excluir flashcard"}
                       title={isConfirmingDelete ? "Clique novamente para excluir" : "Excluir"}
-                      className={`inline-flex items-center gap-1 rounded-[6px] px-1.5 py-1 text-[11px] transition cursor-pointer ${
+                      className={`inline-flex min-h-[32px] items-center justify-center gap-1 rounded-[6px] px-2 py-1 text-[11px] transition sm:min-h-0 sm:px-1.5 cursor-pointer ${
                         isConfirmingDelete
                           ? "border border-red-400/40 bg-red-500/15 font-medium text-red-300"
                           : "text-[var(--p-muted)] hover:text-red-400"

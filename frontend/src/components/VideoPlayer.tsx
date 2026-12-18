@@ -842,14 +842,14 @@ export function VideoPlayer({
                 {/* Controls Row */}
                 <div className="flex items-center justify-between gap-2 text-xs text-white">
                   {/* Left: Play, ±10s, Volume, Time */}
-                  <div className="flex items-center gap-1 sm:gap-1.5">
+                  <div className="flex items-center gap-0.5 sm:gap-1.5">
                     {hasPrev && (
                       <button
                         type="button"
                         onClick={onPrevLesson}
                         aria-label="Aula anterior"
                         title="Aula anterior (Shift+P)"
-                        className="flex h-8 w-8 items-center justify-center rounded-[7px] text-white/85 transition hover:bg-white/10 hover:text-white cursor-pointer"
+                        className="hidden h-8 w-8 items-center justify-center rounded-[7px] text-white/85 transition hover:bg-white/10 hover:text-white sm:flex cursor-pointer"
                       >
                         <SkipBack className="h-4 w-4" />
                       </button>
@@ -875,7 +875,7 @@ export function VideoPlayer({
                         onClick={onNextLesson}
                         aria-label="Próxima aula"
                         title="Próxima aula (Shift+N)"
-                        className="flex h-8 w-8 items-center justify-center rounded-[7px] text-white/85 transition hover:bg-white/10 hover:text-white cursor-pointer"
+                        className="hidden h-8 w-8 items-center justify-center rounded-[7px] text-white/85 transition hover:bg-white/10 hover:text-white sm:flex cursor-pointer"
                       >
                         <SkipForward className="h-4 w-4" />
                       </button>
@@ -945,9 +945,9 @@ export function VideoPlayer({
                       </span>
                     </div>
 
-                    <span className="font-mono-num ml-1.5 text-[11px] text-white/85">
+                    <span className="font-mono-num ml-1 text-[10px] text-white/85 sm:ml-1.5 sm:text-[11px]">
                       {formatDuration(Math.floor(currentTime))}
-                      <span className="text-white/45"> / {formatDuration(Math.floor(duration))}</span>
+                      <span className="hidden text-white/45 sm:inline"> / {formatDuration(Math.floor(duration))}</span>
                     </span>
                   </div>
 
@@ -976,7 +976,7 @@ export function VideoPlayer({
                       aria-pressed={autoPlayNext}
                       aria-label="Auto-play"
                       title={autoPlayNext ? "Auto-play: ativado" : "Auto-play: desativado"}
-                      className={`flex h-8 w-8 items-center justify-center rounded-[7px] transition cursor-pointer ${
+                      className={`hidden h-8 w-8 items-center justify-center rounded-[7px] transition sm:flex cursor-pointer ${
                         autoPlayNext
                           ? "bg-[var(--p-accent)]/15 text-[var(--p-accent)]"
                           : "text-white/70 hover:bg-white/10 hover:text-white"
@@ -1146,7 +1146,11 @@ export function VideoPlayer({
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-label={quickMode === "note" ? "Anotação rápida" : "Flashcard rápido"}
-            className="surface-card absolute right-4 top-4 z-30 w-[calc(100%-2rem)] max-w-sm space-y-3 border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md"
+            className={`surface-card space-y-3 overflow-y-auto border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md ${
+              isFullscreen
+                ? "absolute right-4 top-4 z-30 max-h-[80%] w-[calc(100%-2rem)] max-w-sm"
+                : "fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] top-auto z-50 max-h-[70dvh] sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-4 sm:z-30 sm:max-h-[85%] sm:w-[calc(100%-2rem)] sm:max-w-sm"
+            }`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1295,7 +1299,11 @@ export function VideoPlayer({
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-label={inspectMarker.type === "note" ? "Consultar anotação" : "Consultar flashcard"}
-            className="surface-card absolute right-4 top-4 z-30 w-[calc(100%-2rem)] max-w-sm space-y-3 border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md"
+            className={`surface-card space-y-3 overflow-y-auto border-[var(--p-border-strong)] bg-[#141414]/95 p-4 shadow-2xl backdrop-blur-md ${
+              isFullscreen
+                ? "absolute right-4 top-4 z-30 max-h-[80%] w-[calc(100%-2rem)] max-w-sm"
+                : "fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] top-auto z-50 max-h-[70dvh] sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-4 sm:z-30 sm:max-h-[85%] sm:w-[calc(100%-2rem)] sm:max-w-sm"
+            }`}
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

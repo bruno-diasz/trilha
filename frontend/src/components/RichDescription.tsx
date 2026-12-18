@@ -62,7 +62,7 @@ export function RichDescription({ text, onSeek }: RichDescriptionProps) {
   }
 
   return (
-    <p className="whitespace-pre-wrap text-sm leading-relaxed text-white/85">
+    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-white/85">
       {nodes}
     </p>
   );

@@ -736,7 +736,7 @@ export default function AdminPage() {
   });
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] space-y-6 px-5 py-10 sm:px-8">
+    <div className="mx-auto w-full max-w-[1360px] space-y-6 px-4 py-6 sm:px-8 sm:py-10">
       <div className="space-y-5 border-b border-[var(--p-border)] pb-5">
         <div>
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
@@ -969,7 +969,7 @@ export default function AdminPage() {
 
           {importSourceTab === "telegram" && (
       /* 1. Telegram MTProto */
-      <section className="surface-card space-y-5 p-6">
+      <section className="surface-card space-y-5 p-4 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -1134,15 +1134,15 @@ export default function AdminPage() {
                 {filteredDialogs.map((d) => (
                   <div
                     key={d.chat_id}
-                    className="flex items-center justify-between gap-4 px-4 py-3 text-sm"
+                    className="flex flex-col gap-3 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-medium text-white">{d.title}</p>
-                      <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
+                      <p className="font-mono-num truncate text-[11px] text-[var(--p-muted)]">
                         {d.chat_type} {d.username ? `· @${d.username}` : ""} · ID {d.chat_id}
                       </p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex flex-wrap shrink-0 items-center gap-2">
                       {d.already_imported && d.course_id && (
                         <Link href={`/courses/${d.course_id}`} className="btn-secondary !min-h-[34px] text-xs">
                           Abrir curso
@@ -1177,7 +1177,7 @@ export default function AdminPage() {
           )}
 
           {importSourceTab === "youtube" && (
-      <section className="surface-card space-y-4 p-6">
+      <section className="surface-card space-y-4 p-4 sm:p-6">
         <div>
           <div className="flex items-center gap-2">
             <PlaySquare className="h-4 w-4 text-[var(--p-accent)]" />
@@ -1230,7 +1230,7 @@ export default function AdminPage() {
 
       {/* TAB 2: CURSOS E ACESSO */}
       {activeTab === "courses" && (
-        <section className="surface-card space-y-4 p-6">
+        <section className="surface-card space-y-4 p-4 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -1341,11 +1341,11 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
                       <button
                         type="button"
                         onClick={() => openCourseAccessModal(c)}
-                        className="btn-primary !min-h-[34px] text-xs"
+                        className="btn-primary !min-h-[36px] text-xs sm:!min-h-[34px]"
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         Acesso
@@ -1359,7 +1359,7 @@ export default function AdminPage() {
                             ? "Restaurar curso para o catálogo"
                             : "Arquivar curso (oculta do catálogo mantendo anotações e flashcards ativos)"
                         }
-                        className="btn-secondary !min-h-[34px] text-xs"
+                        className="btn-secondary !min-h-[36px] text-xs sm:!min-h-[34px]"
                       >
                         {c.is_archived ? (
                           <>
@@ -1375,14 +1375,14 @@ export default function AdminPage() {
                       </button>
                       <Link
                         href={`/courses/${c.id}/edit`}
-                        className="btn-secondary !min-h-[34px] text-xs"
+                        className="btn-secondary !min-h-[36px] text-xs sm:!min-h-[34px]"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                         Editar
                       </Link>
                       <Link
                         href={`/courses/${c.id}`}
-                        className="btn-secondary !min-h-[34px] text-xs"
+                        className="btn-secondary !min-h-[36px] text-xs sm:!min-h-[34px]"
                       >
                         Abrir
                       </Link>
@@ -1397,7 +1397,7 @@ export default function AdminPage() {
 
       {/* TAB 3: USUÁRIOS */}
       {activeTab === "users" && (
-        <section className="surface-card space-y-4 p-6">
+        <section className="surface-card space-y-4 p-4 sm:p-6">
           <div>
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-[var(--p-accent)]" />
@@ -1489,7 +1489,7 @@ export default function AdminPage() {
                         BLOQUEADO
                       </span>
                     )}
-                    <ChevronRight className="h-3.5 w-3.5 text-[var(--p-muted)] opacity-0 transition group-hover:opacity-100" />
+                    <ChevronRight className="h-3.5 w-3.5 text-[var(--p-muted)] opacity-60 transition sm:opacity-0 sm:group-hover:opacity-100" />
                   </p>
                   <p className="font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--p-muted)]">
                     <span>@{u.username}</span>
@@ -1535,13 +1535,13 @@ export default function AdminPage() {
                     </div>
                   )}
                 </button>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => openEditUserModal(u)}
                     aria-label={`Editar usuário ${u.name}`}
                     title="Editar usuário ou alterar senha"
-                    className="rounded-[6px] p-1.5 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
+                    className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white sm:h-auto sm:w-auto sm:p-1.5 cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
@@ -1551,7 +1551,7 @@ export default function AdminPage() {
                       onClick={() => handleToggleUserBlock(u)}
                       aria-label={u.is_blocked ? `Liberar ${u.name}` : `Bloquear ${u.name}`}
                       title={u.is_blocked ? "Liberar acesso" : "Bloquear usuário"}
-                      className={`rounded-[6px] p-1.5 transition hover:bg-white/[0.06] cursor-pointer ${
+                      className={`flex h-9 w-9 items-center justify-center rounded-[6px] transition hover:bg-white/[0.06] sm:h-auto sm:w-auto sm:p-1.5 cursor-pointer ${
                         u.is_blocked
                           ? "text-[var(--p-accent)] hover:text-[var(--p-accent-hover)]"
                           : "text-[var(--p-muted)] hover:text-amber-300"
@@ -1570,7 +1570,7 @@ export default function AdminPage() {
                       onClick={() => handleDeleteUser(u.id)}
                       aria-label={`Excluir usuário ${u.name}`}
                       title="Excluir usuário"
-                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-red-400 cursor-pointer"
+                      className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-red-400 sm:h-auto sm:w-auto sm:p-1.5 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -1586,13 +1586,13 @@ export default function AdminPage() {
       {/* TAB 4: SISTEMA (Tags, Downloads e Armazenamento) */}
       {activeTab === "system" && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <section className="surface-card space-y-4 p-6">
+          <section className="surface-card space-y-4 p-4 sm:p-6">
             <div className="flex items-center gap-2">
               <TagIcon className="h-4 w-4 text-[var(--p-accent)]" />
               <h2 className="text-base font-medium text-white">Tags de organização</h2>
             </div>
 
-            <form onSubmit={handleCreateTag} className="flex gap-2">
+            <form onSubmit={handleCreateTag} className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
                 value={newTagName}
@@ -1626,7 +1626,7 @@ export default function AdminPage() {
           </section>
 
           {storage && (
-            <section className="surface-card space-y-4 p-6">
+            <section className="surface-card space-y-4 p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <HardDrive className="h-4 w-4 text-[var(--p-accent)]" />
@@ -1693,11 +1693,11 @@ export default function AdminPage() {
           aria-modal="true"
           aria-label={`Progresso de ${inspectingUser.name}`}
           onClick={() => setInspectingUser(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="surface-card flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden shadow-2xl"
+            className="surface-card my-auto flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--p-border)] p-5">
               <div>
@@ -1822,11 +1822,11 @@ export default function AdminPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Editar usuário"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
         >
           <form
             onSubmit={handleSaveUserEdit}
-            className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
+            className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto p-5 shadow-2xl sm:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1952,9 +1952,9 @@ export default function AdminPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Configurar importação"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
         >
-          <div className="surface-card max-h-[90vh] w-full max-w-md space-y-5 overflow-y-auto p-6 shadow-2xl">
+          <div className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
@@ -2272,11 +2272,11 @@ export default function AdminPage() {
           aria-modal="true"
           aria-label={`Controle de acesso — ${accessModalCourse.title}`}
           onClick={() => !savingAccess && setAccessModalCourse(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="surface-card w-full max-w-md space-y-5 p-6 shadow-2xl"
+            className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">

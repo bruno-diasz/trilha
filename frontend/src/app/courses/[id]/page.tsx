@@ -463,7 +463,7 @@ export default function CoursePlayerPage() {
   );
 
   return (
-    <div className="content-reveal mx-auto w-full max-w-[1360px] px-5 py-7 sm:px-8">
+    <div className="content-reveal mx-auto w-full max-w-[1360px] px-4 py-5 sm:px-8 sm:py-7">
       {/* Header */}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[var(--p-border)] pb-5">
         <div className="min-w-0 space-y-1.5">
@@ -854,7 +854,7 @@ export default function CoursePlayerPage() {
                       role="tab"
                       aria-selected={playerTab === "description"}
                       onClick={() => setPlayerTab("description")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-5 text-sm font-medium transition ${
+                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
                         playerTab === "description"
                           ? "border-[var(--p-accent)] text-white"
                           : "border-transparent text-[var(--p-muted)] hover:text-white"
@@ -866,7 +866,7 @@ export default function CoursePlayerPage() {
                       role="tab"
                       aria-selected={playerTab === "materials"}
                       onClick={() => setPlayerTab("materials")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-5 text-sm font-medium transition ${
+                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
                         playerTab === "materials"
                           ? "border-[var(--p-accent)] text-white"
                           : "border-transparent text-[var(--p-muted)] hover:text-white"
@@ -878,19 +878,19 @@ export default function CoursePlayerPage() {
                       role="tab"
                       aria-selected={playerTab === "notes"}
                       onClick={() => setPlayerTab("notes")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-5 text-sm font-medium transition ${
+                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
                         playerTab === "notes"
                           ? "border-[var(--p-accent)] text-white"
                           : "border-transparent text-[var(--p-muted)] hover:text-white"
                       }`}
                     >
-                      Minhas anotações
+                      Anotações
                     </button>
                     <button
                       role="tab"
                       aria-selected={playerTab === "flashcards"}
                       onClick={() => setPlayerTab("flashcards")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-5 text-sm font-medium transition ${
+                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
                         playerTab === "flashcards"
                           ? "border-[var(--p-accent)] text-white"
                           : "border-transparent text-[var(--p-muted)] hover:text-white"
@@ -900,7 +900,7 @@ export default function CoursePlayerPage() {
                     </button>
                   </div>
 
-                  <div className="p-5">
+                  <div className="p-4 sm:p-5">
                     {playerTab === "description" ? (
                       activeLesson.description_caption ? (
                         <RichDescription
@@ -946,7 +946,7 @@ export default function CoursePlayerPage() {
           </div>
 
           {/* Playlist Sidebar (beside video in standard mode, below video beside tabs in theater mode) */}
-          <aside className="surface-card flex max-h-[calc(100vh-110px)] flex-col overflow-hidden lg:sticky lg:top-20">
+          <aside className="surface-card flex max-h-[60dvh] flex-col overflow-hidden lg:sticky lg:top-20 lg:max-h-[calc(100dvh-110px)]">
             <div className="space-y-3 border-b border-[var(--p-border)] p-4">
               <div>
                 <div className="font-mono-num mb-2 flex items-center justify-between text-xs">

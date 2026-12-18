@@ -78,11 +78,11 @@ export function AnimatedModal({
       onClick={() => {
         if (canClose && onClose) onClose();
       }}
-      className={`t-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm ${backdropClassName} ${stateClass}`}
+      className={`t-modal-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 backdrop-blur-sm sm:p-4 ${backdropClassName} ${stateClass}`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`t-modal flex w-full justify-center ${stateClass}`}
+        className={`t-modal my-auto flex w-full justify-center ${stateClass}`}
       >
         {children}
       </div>

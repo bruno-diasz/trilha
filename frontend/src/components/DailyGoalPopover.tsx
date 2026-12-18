@@ -48,8 +48,16 @@ export function DailyGoalPopover({ minutes, onChange }: DailyGoalPopoverProps) {
     const btn = triggerRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const right = Math.max(12, window.innerWidth - rect.right);
-    const top = rect.bottom + 8;
+    const panelWidth = Math.min(256, window.innerWidth - 24);
+    const desiredRight = Math.max(12, window.innerWidth - rect.right);
+    const maxRight = Math.max(12, window.innerWidth - panelWidth - 12);
+    const right = Math.min(desiredRight, maxRight);
+    const estimatedHeight = 290;
+    const belowTop = rect.bottom + 8;
+    const top =
+      belowTop + estimatedHeight > window.innerHeight - 16
+        ? Math.max(16, rect.top - estimatedHeight - 8)
+        : belowTop;
     setCoords({ top, right });
   }, []);
 
@@ -171,7 +179,7 @@ export function DailyGoalPopover({ minutes, onChange }: DailyGoalPopoverProps) {
             aria-label="Definir meta diária de estudo"
             data-origin="top-right"
             style={{ top: `${coords.top}px`, right: `${coords.right}px` }}
-            className={`t-dropdown surface-card fixed z-50 w-64 space-y-3.5 p-3.5 shadow-2xl ${stateClass}`}
+            className={`t-dropdown surface-card fixed z-50 w-[min(16rem,calc(100vw-1.5rem))] max-h-[80dvh] overflow-y-auto space-y-3.5 p-3.5 shadow-2xl ${stateClass}`}
           >
             <div>
               <p className="text-xs font-medium text-white">Meta diária de estudo</p>

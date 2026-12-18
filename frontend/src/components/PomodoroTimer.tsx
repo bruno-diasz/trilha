@@ -170,7 +170,7 @@ export function PomodoroTimer() {
         title="Timer Pomodoro"
         aria-label="Timer Pomodoro"
         aria-expanded={open}
-        className={`font-mono-num inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border px-2.5 text-xs transition cursor-pointer ${
+        className={`font-mono-num inline-flex min-h-[40px] items-center gap-1.5 rounded-[8px] border px-2.5 text-xs transition cursor-pointer sm:min-h-[36px] ${
           isActive
             ? phase === "break"
               ? "border-sky-400/40 bg-sky-500/12 text-sky-300"
@@ -191,7 +191,7 @@ export function PomodoroTimer() {
         aria-label="Timer Pomodoro"
         aria-hidden={!open}
         data-origin="top-right"
-        className={`t-dropdown surface-card absolute right-0 top-full z-50 mt-2 w-64 space-y-4 p-4 shadow-2xl ${
+        className={`t-dropdown surface-card fixed right-3 top-[62px] z-50 w-[min(17rem,calc(100vw-1.5rem))] space-y-4 p-4 shadow-2xl sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-64 ${
           open ? "is-open" : closing ? "is-closing" : ""
         }`}
       >

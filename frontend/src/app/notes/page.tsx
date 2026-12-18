@@ -205,8 +205,8 @@ export default function NotesPage() {
   if (loading || !user) return null;
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] space-y-8 px-5 py-10 sm:px-8">
-      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
+    <div className="mx-auto w-full max-w-[1360px] space-y-6 px-4 py-6 sm:space-y-8 sm:px-8 sm:py-10">
+      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-6 sm:pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             {fetching ? "\u00A0" : `${notes.length} ${notes.length === 1 ? "anotação" : "anotações"}`}
@@ -305,7 +305,7 @@ export default function NotesPage() {
           {notes.map((note) => {
             const jumpHref = `/courses/${note.course_id}?lesson=${note.lesson_id}&t=${note.timestamp_seconds}&play=1`;
             return (
-              <article key={note.id} className="surface-card group p-5 transition hover:border-[var(--p-border-strong)]">
+              <article key={note.id} className="surface-card group p-4 transition hover:border-[var(--p-border-strong)] sm:p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--p-border)] pb-3">
                   <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
                     <Link
@@ -343,7 +343,7 @@ export default function NotesPage() {
                       }}
                       aria-label="Editar anotação"
                       title="Editar anotação"
-                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-white hover:opacity-100 cursor-pointer"
+                      className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] opacity-80 transition hover:text-white hover:opacity-100 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-60 cursor-pointer"
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
@@ -357,7 +357,7 @@ export default function NotesPage() {
                       }}
                       aria-label="Transformar em flashcard"
                       title="Transformar em flashcard"
-                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-[var(--p-accent)] hover:opacity-100 cursor-pointer"
+                      className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] opacity-80 transition hover:text-[var(--p-accent)] hover:opacity-100 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-60 cursor-pointer"
                     >
                       <Layers className="h-4 w-4" />
                     </button>
@@ -365,7 +365,7 @@ export default function NotesPage() {
                     <button
                       onClick={() => handleDelete(note.id)}
                       aria-label="Excluir anotação"
-                      className="rounded-[6px] p-1.5 text-[var(--p-muted)] opacity-60 transition hover:text-red-400 hover:opacity-100"
+                      className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] opacity-80 transition hover:text-red-400 hover:opacity-100 sm:h-auto sm:w-auto sm:p-1.5 sm:opacity-60 cursor-pointer"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

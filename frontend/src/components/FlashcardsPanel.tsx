@@ -255,18 +255,51 @@ export function FlashcardsPanel({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-start gap-3">
-                  {card.timestamp_seconds !== null && card.timestamp_seconds !== undefined && (
-                    <button
-                      type="button"
-                      onClick={() => onSeek(card.timestamp_seconds!)}
-                      className="font-mono-num mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-2 py-0.5 text-xs font-medium text-[var(--p-accent)] transition hover:bg-[var(--p-accent)]/20 cursor-pointer"
-                      title="Ir para este momento do vídeo"
-                    >
-                      <Clock className="h-3 w-3" />
-                      {formatDuration(card.timestamp_seconds)}
-                    </button>
-                  )}
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:gap-3">
+                  <div
+                    className={`flex items-center justify-between gap-2 ${
+                      card.timestamp_seconds !== null && card.timestamp_seconds !== undefined
+                        ? "sm:block"
+                        : "sm:hidden"
+                    }`}
+                  >
+                    {card.timestamp_seconds !== null && card.timestamp_seconds !== undefined ? (
+                      <button
+                        type="button"
+                        onClick={() => onSeek(card.timestamp_seconds!)}
+                        className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-2 py-0.5 text-xs font-medium text-[var(--p-accent)] transition hover:bg-[var(--p-accent)]/20 sm:mt-0.5 cursor-pointer"
+                        title="Ir para este momento do vídeo"
+                      >
+                        <Clock className="h-3 w-3" />
+                        {formatDuration(card.timestamp_seconds)}
+                      </button>
+                    ) : (
+                      <span className="sm:hidden" />
+                    )}
+
+                    <div className="flex shrink-0 items-center gap-1 sm:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(card.id);
+                          setEditFront(card.front);
+                          setEditBack(card.back);
+                        }}
+                        aria-label="Editar flashcard"
+                        className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition active:bg-white/10 hover:text-white cursor-pointer"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(card.id)}
+                        aria-label="Excluir flashcard"
+                        className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition active:bg-white/10 hover:text-red-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
 
                   <div className="min-w-0 flex-1 space-y-2">
                     <div>
@@ -283,7 +316,7 @@ export function FlashcardsPanel({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                  <div className="hidden shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100 sm:flex">
                     <button
                       type="button"
                       onClick={() => {

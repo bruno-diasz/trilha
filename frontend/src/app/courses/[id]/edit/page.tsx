@@ -365,7 +365,7 @@ export default function EditCoursePage() {
   }
 
   return (
-    <div className="content-reveal mx-auto w-full max-w-[1040px] space-y-8 px-5 py-8 pb-24 sm:px-8">
+    <div className="content-reveal mx-auto w-full max-w-[1040px] space-y-6 px-4 py-6 pb-28 sm:space-y-8 sm:px-8 sm:py-8 sm:pb-24">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--p-border)] pb-5">
         <div className="min-w-0 space-y-1.5">
           <button
@@ -431,7 +431,7 @@ export default function EditCoursePage() {
         </p>
       )}
 
-      <form onSubmit={handleSaveAll} className="surface-card space-y-5 p-6">
+      <form onSubmit={handleSaveAll} className="surface-card space-y-5 p-4 sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
           <div className="relative aspect-video w-full overflow-hidden rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] sm:w-56 shrink-0">
             {mediaUrl(course.cover_url) ? (
@@ -566,7 +566,7 @@ export default function EditCoursePage() {
         </div>
       </form>
 
-      <form onSubmit={handleAddModule} className="flex gap-2.5">
+      <form onSubmit={handleAddModule} className="flex flex-col gap-2.5 sm:flex-row">
         <input
           type="text"
           value={newModuleTitle}
@@ -583,7 +583,7 @@ export default function EditCoursePage() {
       <div className="space-y-4">
         {course.modules.map((mod) => (
           <div key={mod.id} className="surface-card overflow-hidden">
-            <div className="flex items-center justify-between border-b border-[var(--p-border)] bg-white/[0.02] px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.02] px-4 py-3">
               <input
                 type="text"
                 aria-label="Nome do módulo"
@@ -591,9 +591,9 @@ export default function EditCoursePage() {
                 onChange={(e) =>
                   setModuleTitles((prev) => ({ ...prev, [mod.id]: e.target.value }))
                 }
-                className="w-full max-w-md rounded-[6px] border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-white hover:border-[var(--p-border)] focus:border-[var(--p-accent)] focus:bg-[var(--p-bg)] focus:outline-none"
+                className="min-w-0 flex-1 max-w-md rounded-[6px] border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-white hover:border-[var(--p-border)] focus:border-[var(--p-accent)] focus:bg-[var(--p-bg)] focus:outline-none"
               />
-              <span className="font-mono-num text-xs text-[var(--p-muted)]">{mod.lessons.length} aulas</span>
+              <span className="font-mono-num shrink-0 text-xs text-[var(--p-muted)]">{mod.lessons.length} aulas</span>
             </div>
 
             <div className="divide-y divide-white/[0.06]">
@@ -607,7 +607,7 @@ export default function EditCoursePage() {
                 return (
                   <div
                     key={lesson.id}
-                    className={`flex flex-wrap items-center gap-2 px-4 py-2.5 text-xs ${
+                    className={`flex flex-wrap items-center gap-2 px-3 py-2.5 text-xs sm:px-4 ${
                       draft.is_hidden ? "opacity-40" : ""
                     }`}
                   >
@@ -626,7 +626,7 @@ export default function EditCoursePage() {
                       aria-label="Título da aula"
                       value={draft.title}
                       onChange={(e) => updateLessonDraft(lesson.id, { title: e.target.value })}
-                      className="min-w-[200px] flex-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3 py-1.5 text-white outline-none focus:border-[var(--p-accent)]"
+                      className="min-w-[160px] flex-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-3 py-1.5 text-white outline-none focus:border-[var(--p-accent)]"
                     />
                     <select
                       aria-label="Módulo da aula"
@@ -634,7 +634,7 @@ export default function EditCoursePage() {
                       onChange={(e) =>
                         updateLessonDraft(lesson.id, { module_id: e.target.value })
                       }
-                      className="w-44 max-w-full shrink-0 truncate rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] pl-2.5 pr-8 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)]"
+                      className="w-full max-w-full shrink-0 truncate rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] pl-2.5 pr-8 py-1.5 text-white/90 outline-none focus:border-[var(--p-accent)] sm:w-44"
                     >
                       {course.modules.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -663,8 +663,8 @@ export default function EditCoursePage() {
 
       {/* Sticky save/discard bar when there are unsaved changes */}
       {diff.totalChanges > 0 && (
-        <div className="fixed inset-x-0 bottom-4 z-40 mx-auto max-w-[1040px] px-5 sm:px-8">
-          <div className="surface-card flex flex-wrap items-center justify-between gap-3 border-[var(--p-accent)]/40 bg-[#141414]/95 px-5 py-3.5 shadow-2xl backdrop-blur-md">
+        <div className="fixed inset-x-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mx-auto max-w-[1040px] px-4 sm:px-8 md:bottom-4">
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 border-[var(--p-accent)]/40 bg-[#141414]/95 px-4 py-3 shadow-2xl backdrop-blur-md sm:px-5 sm:py-3.5">
             <div className="flex items-center gap-2.5">
               <span className="h-2 w-2 rounded-full bg-[var(--p-accent)]" />
               <p className="text-xs font-medium text-white">

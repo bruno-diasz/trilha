@@ -3,7 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Check, ChevronDown, KeyRound, Loader2, LogOut, ShieldCheck, User as UserIcon, X } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  FileText,
+  KeyRound,
+  Layers,
+  Loader2,
+  LogOut,
+  ShieldCheck,
+  User as UserIcon,
+  X,
+} from "lucide-react";
 import { apiFetch, ApiError, FlashcardStats } from "@/lib/api";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { useAuth } from "@/components/AuthProvider";
@@ -170,16 +182,16 @@ export function Navbar() {
   return (
     <>
       <header className="sticky top-0 z-40 w-full border-b border-[var(--p-border)] bg-[#0f0f0f]/92 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1360px] items-center justify-between gap-3 px-5 sm:px-8">
-          <div className="flex min-w-0 items-center gap-3 sm:gap-8">
+        <div className="mx-auto flex h-14 max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8 md:h-16">
+          <div className="flex min-w-0 items-center gap-3 md:gap-8">
             <Link href="/" aria-label="Trilha — Página inicial" className="shrink-0">
-              <TrilhaLogo size={28} />
+              <TrilhaLogo size={26} />
             </Link>
 
-            <nav aria-label="Navegação principal" className="flex items-center gap-0.5 sm:gap-1">
+            <nav aria-label="Navegação principal" className="hidden items-center gap-1 md:flex">
               <Link
                 href="/"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
+                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
                   pathname === "/"
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
@@ -189,7 +201,7 @@ export function Navbar() {
               </Link>
               <Link
                 href="/notes"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
+                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
                   pathname.startsWith("/notes")
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
@@ -199,7 +211,7 @@ export function Navbar() {
               </Link>
               <Link
                 href="/review"
-                className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-2.5 text-xs font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
+                className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
                   pathname.startsWith("/review")
                     ? "bg-[var(--p-surface)] text-white"
                     : "text-[var(--p-muted)] hover:text-white"
@@ -228,7 +240,8 @@ export function Navbar() {
                 onClick={toggleAccountMenu}
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
-                className={`inline-flex min-h-[36px] items-center gap-2 rounded-[8px] border px-2.5 text-xs transition cursor-pointer ${
+                aria-label="Menu da conta"
+                className={`inline-flex min-h-[40px] items-center gap-2 rounded-[8px] border px-2 text-xs transition cursor-pointer sm:px-2.5 ${
                   accountMenuOpen
                     ? "border-[var(--p-border)] bg-[var(--p-surface)] text-white"
                     : "border-transparent text-white/85 hover:border-[var(--p-border)] hover:bg-[var(--p-surface)] hover:text-white"
@@ -308,6 +321,79 @@ export function Navbar() {
           </div>
         </div>
       </header>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navegação principal mobile"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--p-border)] bg-[#0f0f0f]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      >
+        <div
+          className={`mx-auto grid h-14 max-w-lg items-stretch ${
+            user.role === "ADMIN" ? "grid-cols-4" : "grid-cols-3"
+          }`}
+        >
+          <Link
+            href="/"
+            aria-current={pathname === "/" ? "page" : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition active:scale-95 ${
+              pathname === "/"
+                ? "text-[var(--p-accent)]"
+                : "text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <BookOpen className="h-[18px] w-[18px]" />
+            <span>Catálogo</span>
+          </Link>
+
+          <Link
+            href="/notes"
+            aria-current={pathname.startsWith("/notes") ? "page" : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition active:scale-95 ${
+              pathname.startsWith("/notes")
+                ? "text-[var(--p-accent)]"
+                : "text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <FileText className="h-[18px] w-[18px]" />
+            <span>Anotações</span>
+          </Link>
+
+          <Link
+            href="/review"
+            aria-current={pathname.startsWith("/review") ? "page" : undefined}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition active:scale-95 ${
+              pathname.startsWith("/review")
+                ? "text-[var(--p-accent)]"
+                : "text-[var(--p-muted)] hover:text-white"
+            }`}
+          >
+            <span className="relative inline-flex">
+              <Layers className="h-[18px] w-[18px]" />
+              {dueCount > 0 && (
+                <span className="font-mono-num absolute -right-2.5 -top-1.5 rounded-full bg-[var(--p-accent)] px-1 py-[1px] text-[9px] font-semibold leading-none text-[var(--p-accent-ink)] shadow-sm">
+                  {dueCount > 99 ? "99+" : dueCount}
+                </span>
+              )}
+            </span>
+            <span>Revisão</span>
+          </Link>
+
+          {user.role === "ADMIN" && (
+            <Link
+              href="/admin"
+              aria-current={pathname.startsWith("/admin") ? "page" : undefined}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition active:scale-95 ${
+                pathname.startsWith("/admin")
+                  ? "text-[var(--p-accent)]"
+                  : "text-[var(--p-muted)] hover:text-white"
+              }`}
+            >
+              <ShieldCheck className="h-[18px] w-[18px]" />
+              <span>Admin</span>
+            </Link>
+          )}
+        </div>
+      </nav>
 
       {/* Profile / Change Password Modal (mandatory when must_change_password is true) */}
       <AnimatedModal

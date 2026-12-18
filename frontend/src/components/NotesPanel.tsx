@@ -316,16 +316,59 @@ export function NotesPanel({
       ) : (
         <div className="content-reveal divide-y divide-[var(--p-border)] rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)]">
           {notes.map((note) => (
-            <div key={note.id} className="group flex items-start gap-3.5 p-3.5">
-              <button
-                type="button"
-                onClick={() => onSeek(note.timestamp_seconds)}
-                className="font-mono-num mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-2 py-0.5 text-xs font-medium text-[var(--p-accent)] transition hover:bg-[var(--p-accent)]/20 cursor-pointer"
-                title="Ir para este momento do vídeo"
-              >
-                <Clock className="h-3 w-3" />
-                {formatDuration(note.timestamp_seconds)}
-              </button>
+            <div key={note.id} className="group flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-start sm:gap-3.5">
+              <div className="flex items-center justify-between gap-2 sm:block">
+                <button
+                  type="button"
+                  onClick={() => onSeek(note.timestamp_seconds)}
+                  className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-accent)]/30 bg-[var(--p-accent)]/10 px-2 py-0.5 text-xs font-medium text-[var(--p-accent)] transition hover:bg-[var(--p-accent)]/20 sm:mt-0.5 cursor-pointer"
+                  title="Ir para este momento do vídeo"
+                >
+                  <Clock className="h-3 w-3" />
+                  {formatDuration(note.timestamp_seconds)}
+                </button>
+
+                {editingId !== note.id && (
+                  <div className="flex shrink-0 items-center gap-1 sm:hidden">
+                    {courseId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConvertingNote(note);
+                          setCardFront("");
+                          setCardBack(note.content);
+                        }}
+                        aria-label="Transformar em flashcard"
+                        title="Transformar em flashcard"
+                        className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition active:bg-white/10 hover:text-[var(--p-accent)] cursor-pointer"
+                      >
+                        <Layers className="h-4 w-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(note.id);
+                        setEditContent(note.content);
+                      }}
+                      aria-label="Editar anotação"
+                      title="Editar"
+                      className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition active:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(note.id)}
+                      aria-label="Excluir anotação"
+                      title="Excluir"
+                      className="flex h-8 w-8 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition active:bg-white/10 hover:text-red-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
 
               {editingId === note.id ? (
                 <div className="min-w-0 flex-1">
@@ -346,7 +389,7 @@ export function NotesPanel({
                     onToggleTask={(lineIdx) => handleToggleTask(note, lineIdx)}
                     className="min-w-0 flex-1"
                   />
-                  <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                  <div className="hidden shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100 sm:flex">
                     {courseId && (
                       <button
                         type="button"

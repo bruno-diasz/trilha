@@ -216,9 +216,9 @@ export default function DashboardPage() {
   const completedLessonsCount = courses.reduce((acc, c) => acc + c.completed_lessons, 0);
 
   return (
-    <div className="mx-auto w-full max-w-[1360px] space-y-10 px-5 py-10 sm:px-8">
+    <div className="mx-auto w-full max-w-[1360px] space-y-7 px-4 py-6 sm:space-y-10 sm:px-8 sm:py-10">
       {/* Header + Global Search */}
-      <section className="flex flex-col gap-6 border-b border-[var(--p-border)] pb-8 lg:flex-row lg:items-end lg:justify-between">
+      <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-6 sm:gap-6 sm:pb-8 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             {initialLoading
@@ -439,7 +439,10 @@ export default function DashboardPage() {
                   {weeklyStats.heatmap.filter((d) => d.count > 0).length} dia(s) ativo(s)
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-1" aria-label="Mapa de consistência dos últimos 42 dias">
+              <div
+                className="grid grid-cols-[repeat(14,minmax(0,1fr))] gap-1 sm:flex sm:flex-wrap sm:items-center"
+                aria-label="Mapa de consistência dos últimos 42 dias"
+              >
                 {weeklyStats.heatmap.map((day) => {
                   const levelClass =
                     day.count === 0
@@ -459,7 +462,7 @@ export default function DashboardPage() {
                     <span
                       key={day.date}
                       title={label}
-                      className={`h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${levelClass}`}
+                      className={`aspect-square w-full rounded-[3px] transition-transform hover:scale-125 sm:h-3 sm:w-3 ${levelClass}`}
                     />
                   );
                 })}
