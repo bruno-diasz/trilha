@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
-  ChevronRight,
   Download,
   ExternalLink,
   FileText,
@@ -36,7 +35,9 @@ import { TimelineMarker, VideoPlayer } from "@/components/VideoPlayer";
 import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { NotesPanel } from "@/components/NotesPanel";
 import { FlashcardsPanel } from "@/components/FlashcardsPanel";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { RichDescription } from "@/components/RichDescription";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatBytes, formatDuration, formatHumanDuration } from "@/lib/format";
 
@@ -72,6 +73,7 @@ export default function CoursePlayerPage() {
   const [lessonMarkers, setLessonMarkers] = useState<TimelineMarker[]>([]);
   const [downloadsEnabled, setDownloadsEnabled] = useState(true);
   const [resettingProgress, setResettingProgress] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const activeLessonItemRef = useRef<HTMLButtonElement | null>(null);
   const [overviewTab, setOverviewTab] = useState<"lessons" | "materials">("lessons");
   const [overviewLayout, setOverviewLayout] = useState<"grid" | "list">(() => {
@@ -342,14 +344,12 @@ export default function CoursePlayerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeLessonId, isPlayerMode]);
 
-  async function handleResetProgress() {
+  async function handleConfirmResetProgress() {
     if (!course) return;
-    if (!confirm("Zerar todo o seu progresso neste curso? Suas anotações serão mantidas.")) {
-      return;
-    }
     setResettingProgress(true);
     try {
       await apiFetch(`/api/courses/${course.id}/progress`, { method: "DELETE" });
+      setConfirmResetOpen(false);
       await loadCourse();
     } finally {
       setResettingProgress(false);
@@ -515,7 +515,7 @@ export default function CoursePlayerPage() {
           {(course.completed_lessons > 0 || course.progress_percent > 0) && (
             <button
               type="button"
-              onClick={handleResetProgress}
+              onClick={() => setConfirmResetOpen(true)}
               disabled={resettingProgress}
               title="Zerar seu progresso neste curso"
               className="btn-secondary !min-h-[36px] text-xs"
@@ -558,38 +558,36 @@ export default function CoursePlayerPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--p-border)]">
-            <div className="flex items-center gap-1" role="tablist">
-              <button
-                role="tab"
-                aria-selected={overviewTab === "lessons"}
-                onClick={() => setOverviewTab("lessons")}
-                className={`min-h-[42px] border-b-2 px-4 text-sm font-medium transition ${
-                  overviewTab === "lessons"
-                    ? "border-[var(--p-accent)] text-white"
-                    : "border-transparent text-[var(--p-muted)] hover:text-white"
-                }`}
-              >
-                Aulas{" "}
-                <span className="font-mono-num ml-1 text-xs text-[var(--p-muted)]">
-                  ({course.total_lessons})
-                </span>
-              </button>
-              <button
-                role="tab"
-                aria-selected={overviewTab === "materials"}
-                onClick={() => setOverviewTab("materials")}
-                className={`min-h-[42px] border-b-2 px-4 text-sm font-medium transition ${
-                  overviewTab === "materials"
-                    ? "border-[var(--p-accent)] text-white"
-                    : "border-transparent text-[var(--p-muted)] hover:text-white"
-                }`}
-              >
-                Materiais{" "}
-                <span className="font-mono-num ml-1 text-xs text-[var(--p-muted)]">
-                  ({totalMaterialsCount})
-                </span>
-              </button>
-            </div>
+            <SlidingTabs
+              variant="underline"
+              ariaLabel="Seções do curso"
+              value={overviewTab}
+              onChange={(v) => setOverviewTab(v as "lessons" | "materials")}
+              items={[
+                {
+                  key: "lessons",
+                  label: (
+                    <>
+                      Aulas
+                      <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                        ({course.total_lessons})
+                      </span>
+                    </>
+                  ),
+                },
+                {
+                  key: "materials",
+                  label: (
+                    <>
+                      Materiais
+                      <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                        ({totalMaterialsCount})
+                      </span>
+                    </>
+                  ),
+                },
+              ]}
+            />
 
             {overviewTab === "lessons" && (
               <div className="mb-2 flex w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -612,40 +610,36 @@ export default function CoursePlayerPage() {
                   </button>
                 )}
 
-                <div
-                  className="inline-flex rounded-[8px] border border-[var(--p-border)] bg-[var(--p-surface)] p-0.5"
-                  role="group"
-                  aria-label="Layout das aulas"
-                >
-                  <button
-                    type="button"
-                    onClick={() => changeOverviewLayout("grid")}
-                    aria-label="Visualização em grade"
-                    title="Grade"
-                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-[6px] px-2 text-xs font-medium transition cursor-pointer ${
-                      overviewLayout === "grid"
-                        ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                        : "text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Grade</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => changeOverviewLayout("list")}
-                    aria-label="Visualização em lista"
-                    title="Lista"
-                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-[6px] px-2 text-xs font-medium transition cursor-pointer ${
-                      overviewLayout === "list"
-                        ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                        : "text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    <List className="h-3.5 w-3.5" />
-                    <span className="hidden sm:inline">Lista</span>
-                  </button>
-                </div>
+                <SlidingTabs
+                  size="compact"
+                  ariaLabel="Layout das aulas"
+                  value={overviewLayout}
+                  onChange={(v) => changeOverviewLayout(v as "grid" | "list")}
+                  items={[
+                    {
+                      key: "grid",
+                      ariaLabel: "Visualização em grade",
+                      title: "Grade",
+                      label: (
+                        <>
+                          <LayoutGrid className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Grade</span>
+                        </>
+                      ),
+                    },
+                    {
+                      key: "list",
+                      ariaLabel: "Visualização em lista",
+                      title: "Lista",
+                      label: (
+                        <>
+                          <List className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Lista</span>
+                        </>
+                      ),
+                    },
+                  ]}
+                />
 
                 <div className="relative min-w-[180px] flex-1 sm:w-60 sm:flex-none">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--p-muted)]" />
@@ -682,22 +676,23 @@ export default function CoursePlayerPage() {
             <div className="space-y-6">
               {filteredModules.map((mod) => {
                 const isCollapsed = !!collapsedModules[mod.id] && !lessonFilter.trim();
+                const isOpen = !isCollapsed;
                 return (
-                <section key={mod.id} className="space-y-4">
+                <section key={mod.id} className="t-acc" data-open={isOpen ? "true" : "false"}>
                   <button
                     type="button"
-                    aria-expanded={!isCollapsed}
+                    aria-expanded={isOpen}
                     onClick={() =>
                       setCollapsedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))
                     }
                     className="group flex w-full items-center justify-between gap-3 border-b border-[var(--p-border)] pb-2.5 text-left transition hover:border-[var(--p-border-strong)] cursor-pointer"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
-                      {isCollapsed ? (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-[var(--p-muted)] transition group-hover:text-white" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-[var(--p-muted)] transition group-hover:text-white" />
-                      )}
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-[var(--p-muted)] transition-transform duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-white ${
+                          isOpen ? "rotate-0" : "-rotate-90"
+                        }`}
+                      />
                       <h2 className="truncate text-base font-medium text-white group-hover:text-[var(--p-accent)]">
                         {mod.title}
                       </h2>
@@ -707,8 +702,9 @@ export default function CoursePlayerPage() {
                     </span>
                   </button>
 
-                  {!isCollapsed && (
-                    overviewLayout === "list" ? (
+                  <div className="t-acc-panel">
+                    <div className="t-acc-panel-inner pt-4">
+                    {overviewLayout === "list" ? (
                       <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
                         {mod.lessons.map((lesson) => {
                           const isActive = lesson.id === activeLessonId;
@@ -808,7 +804,9 @@ export default function CoursePlayerPage() {
                                 <img
                                   src={thumb}
                                   alt={lesson.title}
-                                  className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                                  loading="lazy"
+                                  decoding="async"
+                                  className={`h-full w-full object-cover will-change-transform [backface-visibility:hidden] transition-transform duration-300 group-hover:scale-[1.03] ${
                                     isFallbackCover ? "opacity-55" : ""
                                   }`}
                                 />
@@ -831,7 +829,7 @@ export default function CoursePlayerPage() {
                             </div>
 
                             {lesson.lesson_code && (
-                              <span className="font-mono-num absolute left-2.5 top-2.5 rounded-[5px] bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)] backdrop-blur-sm">
+                              <span className="font-mono-num absolute left-2.5 top-2.5 rounded-[5px] bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
                                 {lesson.lesson_code}
                               </span>
                             )}
@@ -870,8 +868,9 @@ export default function CoursePlayerPage() {
                       );
                     })}
                   </div>
-                    )
-                  )}
+                    )}
+                    </div>
+                  </div>
                 </section>
                 );
               })}
@@ -1012,56 +1011,21 @@ export default function CoursePlayerPage() {
 
                 {/* 3 Clean Content Tabs Below Video */}
                 <div className="surface-card overflow-hidden">
-                  <div className="flex overflow-x-auto border-b border-[var(--p-border)]" role="tablist">
-                    <button
-                      role="tab"
-                      aria-selected={playerTab === "description"}
-                      onClick={() => setPlayerTab("description")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
-                        playerTab === "description"
-                          ? "border-[var(--p-accent)] text-white"
-                          : "border-transparent text-[var(--p-muted)] hover:text-white"
-                      }`}
-                    >
-                      Descrição
-                    </button>
-                    <button
-                      role="tab"
-                      aria-selected={playerTab === "materials"}
-                      onClick={() => setPlayerTab("materials")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
-                        playerTab === "materials"
-                          ? "border-[var(--p-accent)] text-white"
-                          : "border-transparent text-[var(--p-muted)] hover:text-white"
-                      }`}
-                    >
-                      Materiais ({totalMaterialsCount})
-                    </button>
-                    <button
-                      role="tab"
-                      aria-selected={playerTab === "notes"}
-                      onClick={() => setPlayerTab("notes")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
-                        playerTab === "notes"
-                          ? "border-[var(--p-accent)] text-white"
-                          : "border-transparent text-[var(--p-muted)] hover:text-white"
-                      }`}
-                    >
-                      Anotações
-                    </button>
-                    <button
-                      role="tab"
-                      aria-selected={playerTab === "flashcards"}
-                      onClick={() => setPlayerTab("flashcards")}
-                      className={`min-h-[44px] shrink-0 border-b-2 px-3.5 text-xs font-medium transition sm:px-5 sm:text-sm ${
-                        playerTab === "flashcards"
-                          ? "border-[var(--p-accent)] text-white"
-                          : "border-transparent text-[var(--p-muted)] hover:text-white"
-                      }`}
-                    >
-                      Flashcards
-                    </button>
-                  </div>
+                  <SlidingTabs
+                    variant="underline"
+                    ariaLabel="Conteúdo da aula"
+                    value={playerTab}
+                    onChange={(v) =>
+                      setPlayerTab(v as "description" | "materials" | "notes" | "flashcards")
+                    }
+                    className="border-b border-[var(--p-border)]"
+                    items={[
+                      { key: "description", label: "Descrição" },
+                      { key: "materials", label: `Materiais (${totalMaterialsCount})` },
+                      { key: "notes", label: "Anotações" },
+                      { key: "flashcards", label: "Flashcards" },
+                    ]}
+                  />
 
                   <div className="p-4 sm:p-5">
                     {playerTab === "description" ? (
@@ -1238,6 +1202,17 @@ export default function CoursePlayerPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmResetOpen}
+        tone="warning"
+        busy={resettingProgress}
+        title="Zerar progresso neste curso?"
+        description="Todas as aulas voltarão para não concluídas e o tempo assistido será reiniciado. Suas anotações e flashcards serão mantidos."
+        confirmLabel={resettingProgress ? "Zerando..." : "Zerar progresso"}
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={handleConfirmResetProgress}
+      />
     </div>
   );
 }

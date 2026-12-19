@@ -25,6 +25,7 @@ import {
   accessModeToPayload,
   accessStateToMode,
 } from "@/components/AccessSelector";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useAuth } from "@/components/AuthProvider";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
@@ -61,6 +62,9 @@ export default function EditCoursePage() {
   const [newModuleTitle, setNewModuleTitle] = useState("");
   const [savingAll, setSavingAll] = useState(false);
   const [togglingArchive, setTogglingArchive] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingCourse, setDeletingCourse] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [coverUrlInput, setCoverUrlInput] = useState("");
   const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
@@ -205,9 +209,8 @@ export default function EditCoursePage() {
 
   function handleBack() {
     if (diff.totalChanges > 0) {
-      if (!confirm("Você tem alterações não salvas. Deseja sair e descartar essas alterações?")) {
-        return;
-      }
+      setConfirmLeaveOpen(true);
+      return;
     }
     router.back();
   }
@@ -363,17 +366,15 @@ export default function EditCoursePage() {
     }
   }
 
-  async function handleDeleteCourse() {
-    if (
-      !confirm(
-        "Excluir este curso permanentemente da plataforma? Isso também remove progresso, anotações e flashcards dele. Para manter anotações e revisões, use 'Arquivar curso'."
-      )
-    ) {
-      return;
+  async function handleConfirmDeleteCourse() {
+    setDeletingCourse(true);
+    try {
+      await apiFetch(`/api/courses/${params.id}`, { method: "DELETE" });
+      clearViewCache();
+      router.replace("/");
+    } finally {
+      setDeletingCourse(false);
     }
-    await apiFetch(`/api/courses/${params.id}`, { method: "DELETE" });
-    clearViewCache();
-    router.replace("/");
   }
 
   if (user && user.role !== "ADMIN") {
@@ -442,7 +443,7 @@ export default function EditCoursePage() {
           </button>
           <button
             type="button"
-            onClick={handleDeleteCourse}
+            onClick={() => setConfirmDeleteOpen(true)}
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[8px] border border-red-400/30 bg-red-500/10 px-3 text-xs font-medium text-red-300 transition hover:bg-red-500/20 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -727,6 +728,54 @@ export default function EditCoursePage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmDeleteOpen}
+        tone="danger"
+        busy={deletingCourse || togglingArchive}
+        title="Excluir curso permanentemente?"
+        description={
+          <>
+            O curso <strong className="text-white">{course.title}</strong> será removido da plataforma
+            junto com progresso, anotações e flashcards vinculados.
+            {!course.is_archived && (
+              <span className="mt-1.5 block text-white/75">
+                Quer apenas ocultar do catálogo mantendo suas anotações e revisões? Use{" "}
+                <strong className="text-[var(--p-accent)]">Arquivar curso</strong>.
+              </span>
+            )}
+          </>
+        }
+        confirmLabel={deletingCourse ? "Excluindo..." : "Excluir curso"}
+        secondaryAction={
+          !course.is_archived
+            ? {
+                label: togglingArchive ? "Arquivando..." : "Arquivar curso",
+                icon: <Archive className="h-3.5 w-3.5" />,
+                onClick: async () => {
+                  await handleToggleArchive();
+                  setConfirmDeleteOpen(false);
+                },
+              }
+            : undefined
+        }
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleConfirmDeleteCourse}
+      />
+
+      <ConfirmModal
+        open={confirmLeaveOpen}
+        tone="warning"
+        title="Descartar alterações não salvas?"
+        description="Você tem alterações pendentes neste curso. Se sair agora, elas serão perdidas."
+        confirmLabel="Sair e descartar"
+        cancelLabel="Continuar editando"
+        onCancel={() => setConfirmLeaveOpen(false)}
+        onConfirm={() => {
+          setConfirmLeaveOpen(false);
+          router.back();
+        }}
+      />
     </div>
   );
 }

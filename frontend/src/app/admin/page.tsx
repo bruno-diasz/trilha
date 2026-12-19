@@ -51,7 +51,10 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/components/AuthProvider";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
+import { AnimatedModal } from "@/components/AnimatedModal";
+import { ConfirmModal } from "@/components/ConfirmModal";
 import { PhoneInput } from "@/components/PhoneInput";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import {
   AccessMode,
@@ -169,7 +172,32 @@ export default function AdminPage() {
 
   const [storage, setStorage] = useState<StorageStats | null>(null);
   const [downloadsEnabled, setDownloadsEnabled] = useState<boolean>(true);
+  const [downloadsToggleInit, setDownloadsToggleInit] = useState(false);
   const [togglingDownloads, setTogglingDownloads] = useState(false);
+  const [confirmTgLogoutOpen, setConfirmTgLogoutOpen] = useState(false);
+  const [loggingOutTg, setLoggingOutTg] = useState(false);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+
+  const lastDeleteUserRef = useRef<User | null>(null);
+  if (confirmDeleteUser) lastDeleteUserRef.current = confirmDeleteUser;
+  const modalDeleteUser = confirmDeleteUser ?? lastDeleteUserRef.current;
+
+  const lastInspectingUserRef = useRef<User | null>(null);
+  if (inspectingUser) lastInspectingUserRef.current = inspectingUser;
+  const modalInspectingUser = inspectingUser ?? lastInspectingUserRef.current;
+
+  const lastEditingUserRef = useRef<User | null>(null);
+  if (editingUser) lastEditingUserRef.current = editingUser;
+  const modalEditingUser = editingUser ?? lastEditingUserRef.current;
+
+  const lastImportModalRef = useRef<ImportModalTarget | null>(null);
+  if (importModal) lastImportModalRef.current = importModal;
+  const modalImportTarget = importModal ?? lastImportModalRef.current;
+
+  const lastAccessModalCourseRef = useRef<CourseSummary | null>(null);
+  if (accessModalCourse) lastAccessModalCourseRef.current = accessModalCourse;
+  const modalAccessCourse = accessModalCourse ?? lastAccessModalCourseRef.current;
 
   const loadAll = useCallback(async () => {
     const [st, u, t, stor, appCfg, courseList] = await Promise.all([
@@ -262,17 +290,16 @@ export default function AdminPage() {
     }
   }
 
-  async function handleTelegramLogout() {
-    if (
-      !confirm(
-        "Desconectar esta conta do Telegram? Cursos importados de grupos privados desta conta deixarão de reproduzir se você não a reconectar (ou se a nova conta não tiver acesso a esses grupos)."
-      )
-    ) {
-      return;
+  async function handleConfirmTelegramLogout() {
+    setLoggingOutTg(true);
+    try {
+      await apiFetch("/api/telegram/logout", { method: "POST" });
+      setDialogs([]);
+      setConfirmTgLogoutOpen(false);
+      await loadAll();
+    } finally {
+      setLoggingOutTg(false);
     }
-    await apiFetch("/api/telegram/logout", { method: "POST" });
-    setDialogs([]);
-    await loadAll();
   }
 
   async function handleLoadDialogs() {
@@ -657,6 +684,7 @@ export default function AdminPage() {
   }
 
   async function handleToggleDownloads() {
+    setDownloadsToggleInit(true);
     setTogglingDownloads(true);
     try {
       const res = await apiFetch<{ downloads_enabled: boolean }>("/api/admin/settings", {
@@ -692,9 +720,16 @@ export default function AdminPage() {
     await loadAll();
   }
 
-  async function handleDeleteUser(id: string) {
-    await apiFetch(`/api/auth/users/${id}`, { method: "DELETE" });
-    await loadAll();
+  async function handleConfirmDeleteUser() {
+    if (!confirmDeleteUser) return;
+    setDeletingUser(true);
+    try {
+      await apiFetch(`/api/auth/users/${confirmDeleteUser.id}`, { method: "DELETE" });
+      setConfirmDeleteUser(null);
+      await loadAll();
+    } finally {
+      setDeletingUser(false);
+    }
   }
 
   async function handleCreateTag(e: React.FormEvent) {
@@ -747,104 +782,85 @@ export default function AdminPage() {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Seções administrativas">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "import"}
-            onClick={() => setActiveTab("import")}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
-              activeTab === "import"
-                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-            }`}
-          >
-            <DownloadCloud className="h-3.5 w-3.5" />
-            Importar
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "courses"}
-            onClick={() => setActiveTab("courses")}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
-              activeTab === "courses"
-                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            Cursos e Acesso
-            <span className="font-mono-num min-w-[20px] rounded-full bg-white/10 px-1.5 py-0.5 text-center text-[10px]">
-              {activeCoursesCount}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "users"}
-            onClick={() => setActiveTab("users")}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
-              activeTab === "users"
-                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            Usuários
-            <span className="font-mono-num min-w-[20px] rounded-full bg-white/10 px-1.5 py-0.5 text-center text-[10px]">
-              {users.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "system"}
-            onClick={() => setActiveTab("system")}
-            className={`inline-flex min-h-[38px] items-center gap-2 rounded-[8px] border px-3.5 text-xs font-medium transition cursor-pointer ${
-              activeTab === "system"
-                ? "border-[var(--p-accent)]/40 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
-                : "border-transparent bg-[var(--p-surface)] text-[var(--p-muted)] hover:text-white"
-            }`}
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            Sistema
-          </button>
-        </div>
+        <SlidingTabs
+          ariaLabel="Seções administrativas"
+          value={activeTab}
+          onChange={setActiveTab}
+          items={[
+            {
+              key: "import",
+              label: (
+                <>
+                  <DownloadCloud className="h-3.5 w-3.5" />
+                  Importar
+                </>
+              ),
+            },
+            {
+              key: "courses",
+              label: (
+                <>
+                  <BookOpen className="h-3.5 w-3.5" />
+                  Cursos e Acesso
+                  <span className="font-mono-num min-w-[18px] rounded-full bg-current/15 px-1.5 py-0.5 text-center text-[10px]">
+                    {activeCoursesCount}
+                  </span>
+                </>
+              ),
+            },
+            {
+              key: "users",
+              label: (
+                <>
+                  <Users className="h-3.5 w-3.5" />
+                  Usuários
+                  <span className="font-mono-num min-w-[18px] rounded-full bg-current/15 px-1.5 py-0.5 text-center text-[10px]">
+                    {users.length}
+                  </span>
+                </>
+              ),
+            },
+            {
+              key: "system",
+              label: (
+                <>
+                  <Settings2 className="h-3.5 w-3.5" />
+                  Sistema
+                </>
+              ),
+            },
+          ]}
+        />
       </div>
 
       {/* TAB 1: IMPORTAR (Telegram | YouTube) */}
       {activeTab === "import" && (
         <div className="space-y-4">
-          <div className="inline-flex rounded-[10px] border border-[var(--p-border)] bg-[var(--p-surface)] p-1">
-            <button
-              type="button"
-              onClick={() => setImportSourceTab("telegram")}
-              className={`inline-flex min-h-[34px] items-center gap-2 rounded-[7px] px-3.5 text-xs font-medium transition cursor-pointer ${
-                importSourceTab === "telegram"
-                  ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                  : "text-[var(--p-muted)] hover:text-white"
-              }`}
-            >
-              <Send className="h-3.5 w-3.5" />
-              Telegram
-            </button>
-            <button
-              type="button"
-              onClick={() => setImportSourceTab("youtube")}
-              className={`inline-flex min-h-[34px] items-center gap-2 rounded-[7px] px-3.5 text-xs font-medium transition cursor-pointer ${
-                importSourceTab === "youtube"
-                  ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                  : "text-[var(--p-muted)] hover:text-white"
-              }`}
-            >
-              <PlaySquare className="h-3.5 w-3.5" />
-              YouTube
-            </button>
-          </div>
+          <SlidingTabs
+            ariaLabel="Fonte da importação"
+            value={importSourceTab}
+            onChange={setImportSourceTab}
+            items={[
+              {
+                key: "telegram",
+                label: (
+                  <>
+                    <Send className="h-3.5 w-3.5" />
+                    Telegram
+                  </>
+                ),
+              },
+              {
+                key: "youtube",
+                label: (
+                  <>
+                    <PlaySquare className="h-3.5 w-3.5" />
+                    YouTube
+                  </>
+                ),
+              },
+            ]}
+          />
 
           {activeImportJob && (
             <section
@@ -986,7 +1002,7 @@ export default function AdminPage() {
                 <Check className="h-3.5 w-3.5" />
                 {tgStatus.connected_name || tgStatus.phone}
               </span>
-              <button onClick={handleTelegramLogout} className="btn-secondary !min-h-[34px] text-xs">
+              <button onClick={() => setConfirmTgLogoutOpen(true)} className="btn-secondary !min-h-[34px] text-xs">
                 <LogOut className="h-3.5 w-3.5" />
                 Desconectar
               </button>
@@ -1243,30 +1259,16 @@ export default function AdminPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {archivedCoursesCount > 0 && (
-                <div className="inline-flex rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setCourseArchiveFilter("active")}
-                    className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      effectiveArchiveFilter === "active"
-                        ? "bg-[var(--p-surface-2)] text-white"
-                        : "text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    Ativos ({activeCoursesCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCourseArchiveFilter("archived")}
-                    className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      effectiveArchiveFilter === "archived"
-                        ? "bg-[var(--p-surface-2)] text-white"
-                        : "text-[var(--p-muted)] hover:text-white"
-                    }`}
-                  >
-                    Arquivados ({archivedCoursesCount})
-                  </button>
-                </div>
+                <SlidingTabs
+                  size="compact"
+                  ariaLabel="Status de arquivamento dos cursos"
+                  value={effectiveArchiveFilter}
+                  onChange={setCourseArchiveFilter}
+                  items={[
+                    { key: "active", label: `Ativos (${activeCoursesCount})` },
+                    { key: "archived", label: `Arquivados (${archivedCoursesCount})` },
+                  ]}
+                />
               )}
               <input
                 type="search"
@@ -1299,7 +1301,13 @@ export default function AdminPage() {
                     <div className="flex min-w-0 flex-1 items-center gap-3.5">
                       <div className="h-11 w-20 shrink-0 overflow-hidden rounded-[6px] border border-[var(--p-border)] bg-black">
                         {thumb ? (
-                          <img src={thumb} alt="" className="h-full w-full object-cover" />
+                          <img
+                            src={thumb}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover"
+                          />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-[var(--p-muted)]">
                             <ImageIcon className="h-4 w-4" />
@@ -1567,7 +1575,7 @@ export default function AdminPage() {
                   {u.id !== user?.id && (
                     <button
                       type="button"
-                      onClick={() => handleDeleteUser(u.id)}
+                      onClick={() => setConfirmDeleteUser(u)}
                       aria-label={`Excluir usuário ${u.name}`}
                       title="Excluir usuário"
                       className="flex h-9 w-9 items-center justify-center rounded-[6px] text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-red-400 sm:h-auto sm:w-auto sm:p-1.5 cursor-pointer"
@@ -1647,19 +1655,23 @@ export default function AdminPage() {
                   type="button"
                   role="switch"
                   aria-checked={downloadsEnabled}
+                  data-on={downloadsEnabled ? "true" : "false"}
                   disabled={togglingDownloads}
                   onClick={handleToggleDownloads}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 ${
+                  style={{ ["--toggle-travel" as string]: "20px" }}
+                  className={`t-toggle relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-[3px] cursor-pointer disabled:opacity-50 ${
+                    downloadsToggleInit ? "is-init" : ""
+                  } ${
                     downloadsEnabled
                       ? "border-[var(--p-accent)] bg-[var(--p-accent)]"
                       : "border-[var(--p-border-strong)] bg-[var(--p-surface)]"
                   }`}
                 >
                   <span
-                    className={`inline-block h-4 w-4 transform rounded-full transition ${
+                    className={`t-toggle-thumb inline-block h-4 w-4 rounded-full ${
                       downloadsEnabled
-                        ? "translate-x-5.5 bg-[var(--p-accent-ink)]"
-                        : "translate-x-1 bg-white/60"
+                        ? "bg-[var(--p-accent-ink)]"
+                        : "bg-white/60"
                     }`}
                   />
                 </button>
@@ -1687,46 +1699,41 @@ export default function AdminPage() {
         </div>
       )}
       {/* User per-course progress modal */}
-      {inspectingUser && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Progresso de ${inspectingUser.name}`}
-          onClick={() => setInspectingUser(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card my-auto flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden shadow-2xl"
-          >
+      <AnimatedModal
+        open={Boolean(inspectingUser)}
+        onClose={() => setInspectingUser(null)}
+        ariaLabel={modalInspectingUser ? `Progresso de ${modalInspectingUser.name}` : "Progresso do usuário"}
+      >
+        {modalInspectingUser && (
+          <div className="surface-card flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-[var(--p-border)] p-5">
               <div>
                 <p className="font-mono-num flex items-center gap-2 text-[11px] text-[var(--p-muted)]">
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      inspectingUser.is_online ? "bg-emerald-400" : "bg-white/20"
+                      modalInspectingUser.is_online ? "bg-emerald-400" : "bg-white/20"
                     }`}
                   />
                   <span>
-                    @{inspectingUser.username} ·{" "}
-                    {inspectingUser.is_online
+                    @{modalInspectingUser.username} ·{" "}
+                    {modalInspectingUser.is_online
                       ? "Online agora"
-                      : `Último acesso: ${formatLastSeen(inspectingUser.last_seen_at)}`}
+                      : `Último acesso: ${formatLastSeen(modalInspectingUser.last_seen_at)}`}
                   </span>
                 </p>
                 <h2 className="mt-0.5 text-lg font-medium text-white">
-                  Progresso de {inspectingUser.name}
+                  Progresso de {modalInspectingUser.name}
                 </h2>
-                {inspectingUser.is_online &&
-                  inspectingUser.current_activity?.is_playing &&
-                  inspectingUser.current_activity?.lesson_title && (
+                {modalInspectingUser.is_online &&
+                  modalInspectingUser.current_activity?.is_playing &&
+                  modalInspectingUser.current_activity?.lesson_title && (
                   <div className="mt-2 inline-flex max-w-full items-center gap-2 rounded-[6px] border border-[var(--p-accent)]/25 bg-[var(--p-accent)]/[0.08] px-2.5 py-1 text-[11px]">
                     <Play className="h-3 w-3 shrink-0 fill-current text-[var(--p-accent)]" />
                     <span className="truncate text-white/90">
-                      {inspectingUser.current_activity.course_title
-                        ? `${inspectingUser.current_activity.course_title} · `
+                      {modalInspectingUser.current_activity.course_title
+                        ? `${modalInspectingUser.current_activity.course_title} · `
                         : ""}
-                      {inspectingUser.current_activity.lesson_title}
+                      {modalInspectingUser.current_activity.lesson_title}
                     </span>
                   </div>
                 )}
@@ -1813,25 +1820,25 @@ export default function AdminPage() {
               )}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatedModal>
 
       {/* Edit user / change password modal */}
-      {editingUser && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Editar usuário"
-          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
-        >
+      <AnimatedModal
+        open={Boolean(editingUser)}
+        canClose={!savingUserEdit}
+        onClose={() => setEditingUser(null)}
+        ariaLabel="Editar usuário"
+      >
+        {modalEditingUser && (
           <form
             onSubmit={handleSaveUserEdit}
-            className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto p-5 shadow-2xl sm:p-6"
+            className="surface-card max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto p-5 shadow-2xl sm:p-6"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
-                  @{editingUser.username}
+                  @{modalEditingUser.username}
                 </p>
                 <h2 className="mt-0.5 text-lg font-medium text-white">
                   Editar usuário e senha
@@ -1940,21 +1947,21 @@ export default function AdminPage() {
               </button>
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </AnimatedModal>
 
       {/* Unified Import Modal (Telegram & YouTube) */}
-      {importModal && (() => {
-        const isModalBusy = importingId !== null || ytImporting;
-        const isYouTube = importModal.source === "youtube";
-        return (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Configurar importação"
-          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
-        >
-          <div className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6">
+      <AnimatedModal
+        open={Boolean(importModal)}
+        canClose={importingId === null && !ytImporting}
+        onClose={closeImportModal}
+        ariaLabel="Configurar importação"
+      >
+        {modalImportTarget && (() => {
+          const isModalBusy = importingId !== null || ytImporting;
+          const isYouTube = modalImportTarget.source === "youtube";
+          return (
+          <div className="surface-card max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
@@ -2176,7 +2183,7 @@ export default function AdminPage() {
                       <div className="pt-1">
                         <CoverImagePicker
                           initialQuery={
-                            importTitle || (importModal.source === "telegram" ? importModal.dialog.title : "")
+                            importTitle || (modalImportTarget.source === "telegram" ? modalImportTarget.dialog.title : "")
                           }
                           selectedUrl={importCoverUrl}
                           onSelectUrl={setImportCoverUrl}
@@ -2225,11 +2232,11 @@ export default function AdminPage() {
                       (importCoverMode === "url" && !importCoverUrl.trim().startsWith("http"))))
                 }
                 onClick={() => {
-                  if (importModal.source === "youtube") {
-                    handleConfirmYouTubeImport(importModal.playlistUrl);
+                  if (modalImportTarget.source === "youtube") {
+                    handleConfirmYouTubeImport(modalImportTarget.playlistUrl);
                   } else {
                     handleImportGroup(
-                      importModal.dialog.chat_id,
+                      modalImportTarget.dialog.chat_id,
                       importDestination === "existing_course"
                         ? {
                             targetCourseId: importTargetCourseId,
@@ -2261,30 +2268,28 @@ export default function AdminPage() {
               </button>
             </div>
           </div>
-        </div>
-        );
-      })()}
+          );
+        })()}
+      </AnimatedModal>
 
       {/* Quick Course Access Modal */}
-      {accessModalCourse && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Controle de acesso — ${accessModalCourse.title}`}
-          onClick={() => !savingAccess && setAccessModalCourse(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-3 backdrop-blur-sm sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="surface-card my-auto max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6"
-          >
+      <AnimatedModal
+        open={Boolean(accessModalCourse)}
+        canClose={!savingAccess}
+        onClose={() => setAccessModalCourse(null)}
+        ariaLabel={
+          modalAccessCourse ? `Controle de acesso — ${modalAccessCourse.title}` : "Controle de acesso"
+        }
+      >
+        {modalAccessCourse && (
+          <div className="surface-card max-h-[90dvh] w-full max-w-md space-y-5 overflow-y-auto p-5 shadow-2xl sm:p-6">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
                   Controle de acesso
                 </p>
                 <h2 className="mt-0.5 truncate text-lg font-medium text-white">
-                  {accessModalCourse.title}
+                  {modalAccessCourse.title}
                 </h2>
               </div>
               <button
@@ -2340,8 +2345,40 @@ export default function AdminPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatedModal>
+
+      <ConfirmModal
+        open={confirmTgLogoutOpen}
+        tone="warning"
+        busy={loggingOutTg}
+        title="Desconectar conta do Telegram?"
+        description="Cursos importados de grupos privados desta conta deixarão de reproduzir até você reconectar uma conta com acesso a esses grupos."
+        confirmLabel={loggingOutTg ? "Desconectando..." : "Desconectar"}
+        onCancel={() => setConfirmTgLogoutOpen(false)}
+        onConfirm={handleConfirmTelegramLogout}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDeleteUser)}
+        tone="danger"
+        busy={deletingUser}
+        title="Excluir usuário permanentemente?"
+        description={
+          modalDeleteUser ? (
+            <>
+              A conta <strong className="text-white">{modalDeleteUser.name}</strong> (
+              <span className="font-mono-num">@{modalDeleteUser.username}</span>) e todo o seu
+              progresso, anotações e flashcards serão removidos.
+            </>
+          ) : (
+            "Esta conta será removida permanentemente."
+          )
+        }
+        confirmLabel={deletingUser ? "Excluindo..." : "Excluir usuário"}
+        onCancel={() => setConfirmDeleteUser(null)}
+        onConfirm={handleConfirmDeleteUser}
+      />
     </div>
   );
 }
