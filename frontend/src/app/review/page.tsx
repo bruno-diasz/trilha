@@ -135,15 +135,20 @@ export default function ReviewPage() {
   const [sessionMisses, setSessionMisses] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
-  const [lastReviewed, setLastReviewed] = useState<{
-    card: FlashcardItem;
-    quality: 1 | 2 | 3 | 4;
-    wasReviewedTodayBefore: boolean;
-  } | null>(null);
+  const [undoStack, setUndoStack] = useState<
+    Array<{
+      card: FlashcardItem;
+      quality: 1 | 2 | 3 | 4;
+      wasReviewedTodayBefore: boolean;
+    }>
+  >([]);
   const [undoing, setUndoing] = useState(false);
 
   // Free practice mode (study any cards without altering SM-2 schedule)
   const [practiceQueue, setPracticeQueue] = useState<FlashcardItem[] | null>(null);
+  const [practiceUndoStack, setPracticeUndoStack] = useState<
+    Array<{ queue: FlashcardItem[]; done: number }>
+  >([]);
   const [practiceTotal, setPracticeTotal] = useState(0);
   const [practiceDone, setPracticeDone] = useState(0);
 
@@ -165,6 +170,12 @@ export default function ReviewPage() {
   const [newFront, setNewFront] = useState("");
   const [newBack, setNewBack] = useState("");
   const [creating, setCreating] = useState(false);
+  const [cardAnim, setCardAnim] = useState<"next" | "prev" | "requeue">("next");
+  const [cardExit, setCardExit] = useState<"next" | "prev" | "requeue" | null>(null);
+  const [cardStep, setCardStep] = useState(0);
+  const practiceTransitionRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stageContentRef = useRef<HTMLDivElement | null>(null);
+  const [stageMinHeight, setStageMinHeight] = useState(0);
 
   const loadData = useCallback(
     async (cId: string, silent = false) => {
@@ -242,12 +253,36 @@ export default function ReviewPage() {
   useEffect(() => {
     return () => {
       if (deleteConfirmTimerRef.current) clearTimeout(deleteConfirmTimerRef.current);
+      if (practiceTransitionRef.current) clearTimeout(practiceTransitionRef.current);
     };
   }, []);
 
   const isPracticeMode = practiceQueue !== null;
   const activeCard = isPracticeMode ? practiceQueue[0] || null : dueCards[0] || null;
   const currentCard = dueCards[0] || null;
+  const canUndo = isPracticeMode ? practiceUndoStack.length > 0 : undoStack.length > 0;
+  const undoCount = isPracticeMode ? practiceUndoStack.length : undoStack.length;
+
+  // Keep session stage height non-shrinking while studying so browser never clamps scrollY upward
+  useEffect(() => {
+    const activeStudy = mode === "study" && (sessionStarted || isPracticeMode) && Boolean(activeCard);
+    if (!activeStudy) {
+      setStageMinHeight(0);
+      return;
+    }
+    const el = stageContentRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) {
+        setStageMinHeight((prev) => (h > prev ? h : prev));
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, sessionStarted, isPracticeMode, activeCard]);
 
   const filteredAllCards = useMemo(() => {
     const term = cardSearch.trim().toLowerCase();
@@ -279,6 +314,8 @@ export default function ReviewPage() {
     setSessionCompleted(0);
     setSessionHits(0);
     setSessionMisses(0);
+    setCardAnim("next");
+    setCardStep((s) => s + 1);
     setRevealed(false);
     setSessionStarted(true);
   }
@@ -286,39 +323,101 @@ export default function ReviewPage() {
   function startFreePractice() {
     if (allCards.length === 0) return;
     setPracticeQueue([...allCards]);
+    setPracticeUndoStack([]);
     setPracticeTotal(allCards.length);
     setPracticeDone(0);
+    setCardAnim("next");
+    setCardStep((s) => s + 1);
     setRevealed(false);
     setSessionStarted(true);
     setMode("study");
   }
 
-  const handlePracticeNext = useCallback((requeue: boolean) => {
-    setRevealed(false);
-    setPracticeQueue((prev) => {
-      if (!prev || prev.length === 0) return prev;
-      const [head, ...rest] = prev;
-      if (requeue) return [...rest, head];
-      setPracticeDone((d) => d + 1);
-      return rest;
-    });
-  }, []);
+  const getExitDelayMs = () =>
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? 0
+      : 150;
+
+  const handlePracticeNext = useCallback(
+    (requeue: boolean) => {
+      if (practiceTransitionRef.current || !practiceQueue || practiceQueue.length === 0) return;
+      const dir = requeue ? "requeue" : "next";
+      const delay = getExitDelayMs();
+      const snapshotQueue = [...practiceQueue];
+      const snapshotDone = practiceDone;
+      const finish = () => {
+        practiceTransitionRef.current = null;
+        setCardExit(null);
+        setCardAnim(dir);
+        setCardStep((s) => s + 1);
+        setRevealed(false);
+        setPracticeUndoStack((stack) => [...stack, { queue: snapshotQueue, done: snapshotDone }]);
+        setPracticeQueue((prev) => {
+          if (!prev || prev.length === 0) return prev;
+          const [head, ...rest] = prev;
+          if (requeue) return [...rest, head];
+          setPracticeDone((d) => d + 1);
+          return rest;
+        });
+      };
+      if (delay === 0) {
+        finish();
+        return;
+      }
+      setCardExit(dir);
+      practiceTransitionRef.current = setTimeout(finish, delay);
+    },
+    [practiceQueue, practiceDone]
+  );
+
+  const handlePracticeUndo = useCallback(() => {
+    if (practiceTransitionRef.current || practiceUndoStack.length === 0) return;
+    const prevState = practiceUndoStack[practiceUndoStack.length - 1];
+    const delay = getExitDelayMs();
+    const finish = () => {
+      practiceTransitionRef.current = null;
+      setCardExit(null);
+      setPracticeUndoStack((stack) => stack.slice(0, -1));
+      setPracticeQueue(prevState.queue);
+      setPracticeDone(prevState.done);
+      setCardAnim("prev");
+      setCardStep((s) => s + 1);
+      setRevealed(true);
+      setSessionStarted(true);
+    };
+    if (delay === 0 || !activeCard) {
+      finish();
+      return;
+    }
+    setCardExit("prev");
+    practiceTransitionRef.current = setTimeout(finish, delay);
+  }, [practiceUndoStack, activeCard]);
 
   const handleReview = useCallback(
     async (quality: 1 | 2 | 3 | 4) => {
       if (!currentCard || submittingReview) return;
       setSubmittingReview(true);
+      const dir = quality === 1 ? "requeue" : "next";
+      const delay = getExitDelayMs();
+      if (delay > 0) setCardExit(dir);
       try {
         const previousSnapshot = currentCard;
         const wasReviewedTodayBefore = isSameLocalDay(previousSnapshot.last_reviewed_at);
-        const updated = await apiFetch<FlashcardItem>(
-          `/api/flashcards/${currentCard.id}/review`,
-          {
+        const [updated] = await Promise.all([
+          apiFetch<FlashcardItem>(`/api/flashcards/${currentCard.id}/review`, {
             method: "POST",
             body: JSON.stringify({ quality }),
-          }
-        );
-        setLastReviewed({ card: previousSnapshot, quality, wasReviewedTodayBefore });
+          }),
+          delay > 0 ? new Promise((resolve) => setTimeout(resolve, delay)) : Promise.resolve(),
+        ]);
+        setCardExit(null);
+        setUndoStack((stack) => [
+          ...stack,
+          { card: previousSnapshot, quality, wasReviewedTodayBefore },
+        ]);
+        setCardAnim(dir);
+        setCardStep((s) => s + 1);
         setRevealed(false);
         if (quality === 1) {
           setSessionMisses((m) => m + 1);
@@ -350,6 +449,9 @@ export default function ReviewPage() {
               }
             : prev
         );
+      } catch (err) {
+        setCardExit(null);
+        throw err;
       } finally {
         setSubmittingReview(false);
       }
@@ -358,23 +460,32 @@ export default function ReviewPage() {
   );
 
   const handleUndoReview = useCallback(async () => {
-    if (!lastReviewed || undoing) return;
+    if (undoStack.length === 0 || undoing) return;
+    const entry = undoStack[undoStack.length - 1];
     setUndoing(true);
+    const delay = getExitDelayMs();
+    if (delay > 0 && activeCard) setCardExit("prev");
     try {
-      const prev = lastReviewed.card;
-      const restored = await apiFetch<FlashcardItem>(`/api/flashcards/${prev.id}/undo`, {
-        method: "POST",
-        body: JSON.stringify({
-          ease_factor: prev.ease_factor,
-          interval_days: prev.interval_days,
-          repetitions: prev.repetitions,
-          due_at: prev.due_at,
-          last_reviewed_at: prev.last_reviewed_at ?? null,
+      const prev = entry.card;
+      const [restored] = await Promise.all([
+        apiFetch<FlashcardItem>(`/api/flashcards/${prev.id}/undo`, {
+          method: "POST",
+          body: JSON.stringify({
+            ease_factor: prev.ease_factor,
+            interval_days: prev.interval_days,
+            repetitions: prev.repetitions,
+            due_at: prev.due_at,
+            last_reviewed_at: prev.last_reviewed_at ?? null,
+          }),
         }),
-      });
+        delay > 0 && activeCard
+          ? new Promise((resolve) => setTimeout(resolve, delay))
+          : Promise.resolve(),
+      ]);
+      setCardExit(null);
       setDueCards((list) => [restored, ...list.filter((c) => c.id !== restored.id)]);
       setAllCards((list) => list.map((c) => (c.id === restored.id ? restored : c)));
-      if (lastReviewed.quality === 1) {
+      if (entry.quality === 1) {
         setSessionMisses((m) => Math.max(0, m - 1));
       } else {
         setSessionHits((h) => Math.max(0, h - 1));
@@ -384,21 +495,26 @@ export default function ReviewPage() {
         st
           ? {
               ...st,
-              due_count: lastReviewed.quality === 1 ? st.due_count : st.due_count + 1,
-              reviewed_today: lastReviewed.wasReviewedTodayBefore
+              due_count: entry.quality === 1 ? st.due_count : st.due_count + 1,
+              reviewed_today: entry.wasReviewedTodayBefore
                 ? st.reviewed_today
                 : Math.max(0, st.reviewed_today - 1),
             }
           : st
       );
-      setLastReviewed(null);
+      setUndoStack((stack) => stack.slice(0, -1));
+      setCardAnim("prev");
+      setCardStep((s) => s + 1);
       setRevealed(true);
       setSessionStarted(true);
       window.dispatchEvent(new Event("trilha-flashcards-changed"));
+    } catch (err) {
+      setCardExit(null);
+      throw err;
     } finally {
       setUndoing(false);
     }
-  }, [lastReviewed, undoing]);
+  }, [undoStack, undoing, activeCard]);
 
   function openEditModal(card: FlashcardItem) {
     setEditingCard(card);
@@ -426,14 +542,50 @@ export default function ReviewPage() {
     }
   }
 
-  // Keyboard shortcuts in study mode: Enter/Space = start or reveal, 1/2/3/4 = rate, Ctrl+Z = undo
+  const openCreateModal = useCallback(() => {
+    if (courses.length === 0) return;
+    if (courseFilter && courses.some((c) => c.id === courseFilter)) {
+      setNewCourseId(courseFilter);
+    } else if (!newCourseId || !courses.some((c) => c.id === newCourseId)) {
+      setNewCourseId(courses[0].id);
+    }
+    setShowCreateModal(true);
+  }, [courses, courseFilter, newCourseId]);
+
+  // Keyboard shortcuts: N = new card (any tab); study mode: Enter/Space = start or reveal, 1/2/3/4 = rate, Esc = exit, Ctrl+Z = undo
   useEffect(() => {
-    if (mode !== "study" || showCreateModal || editingCard) return;
+    if (showCreateModal || editingCard) return;
     function onKeyDown(e: KeyboardEvent) {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && e.key.toLowerCase() === "n") {
+        if (courses.length > 0) {
+          e.preventDefault();
+          openCreateModal();
+        }
+        return;
+      }
+      if (mode !== "study") return;
       if (isPracticeMode) {
-        if (activeCard && e.code === "Space" && !revealed) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && practiceUndoStack.length > 0) {
+          e.preventDefault();
+          handlePracticeUndo();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          setPracticeQueue(null);
+          setPracticeUndoStack([]);
+          setSessionStarted(false);
+          setRevealed(false);
+        } else if (activeCard && e.code === "Space" && !revealed) {
           e.preventDefault();
           setRevealed(true);
         } else if (activeCard && revealed && (e.key === "1" || e.key === "ArrowLeft")) {
@@ -450,7 +602,10 @@ export default function ReviewPage() {
         return;
       }
       if (!sessionStarted) {
-        if (currentCard && (e.code === "Space" || e.key === "Enter")) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && undoStack.length > 0) {
+          e.preventDefault();
+          handleUndoReview();
+        } else if (currentCard && (e.code === "Space" || e.key === "Enter")) {
           e.preventDefault();
           setSessionTotal(dueCards.length);
           setSessionCompleted(0);
@@ -461,7 +616,11 @@ export default function ReviewPage() {
         }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && lastReviewed) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSessionStarted(false);
+        setRevealed(false);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && undoStack.length > 0) {
         e.preventDefault();
         handleUndoReview();
       } else if (currentCard && e.code === "Space" && !revealed) {
@@ -476,6 +635,8 @@ export default function ReviewPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     mode,
+    courses.length,
+    openCreateModal,
     isPracticeMode,
     activeCard,
     sessionStarted,
@@ -484,10 +645,12 @@ export default function ReviewPage() {
     revealed,
     showCreateModal,
     editingCard,
-    lastReviewed,
+    undoStack.length,
+    practiceUndoStack.length,
     handleReview,
     handleUndoReview,
     handlePracticeNext,
+    handlePracticeUndo,
   ]);
 
   async function handleCreateCard(e: React.FormEvent) {
@@ -527,6 +690,7 @@ export default function ReviewPage() {
     setDueCards((prev) => prev.filter((c) => c.id !== cardId));
     setAllCards((prev) => prev.filter((c) => c.id !== cardId));
     setPracticeQueue((prev) => (prev ? prev.filter((c) => c.id !== cardId) : null));
+    setUndoStack((prev) => prev.filter((item) => item.card.id !== cardId));
     setStats((prev) =>
       prev
         ? {
@@ -578,6 +742,8 @@ export default function ReviewPage() {
             onChange={(e) => {
               setCourseFilter(e.target.value);
               setPracticeQueue(null);
+              setPracticeUndoStack([]);
+              setUndoStack([]);
               setRevealed(false);
               setSessionStarted(false);
             }}
@@ -604,12 +770,16 @@ export default function ReviewPage() {
 
           <button
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            onClick={openCreateModal}
             disabled={courses.length === 0}
+            title="Criar novo flashcard (N)"
             className="btn-primary flex-1 shrink-0 sm:flex-none"
           >
             <Plus className="h-4 w-4" />
             Novo card
+            <kbd className="font-mono-num hidden rounded border border-black/20 bg-black/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-black/75 sm:inline-block">
+              N
+            </kbd>
           </button>
         </div>
       </section>
@@ -682,7 +852,11 @@ export default function ReviewPage() {
               </div>
             </SpotlightCard>
           ) : (
-          <div className="mx-auto max-w-2xl space-y-5">
+          <div
+            className="mx-auto max-w-2xl"
+            style={stageMinHeight > 0 ? { minHeight: `${stageMinHeight}px` } : undefined}
+          >
+          <div ref={stageContentRef} className="space-y-5">
             {/* Session progress bar */}
             {(() => {
               const total = isPracticeMode ? practiceTotal : Math.max(sessionTotal, dueCards.length + sessionCompleted);
@@ -707,19 +881,21 @@ export default function ReviewPage() {
                       <span className="font-mono-num text-[var(--p-muted)]">
                         <span className="text-white">{done}</span>/{total} ({pct}%)
                       </span>
-                      {isPracticeMode && (
-                        <button
-                          type="button"
-                          onClick={() => {
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isPracticeMode) {
                             setPracticeQueue(null);
-                            setSessionStarted(false);
-                            setRevealed(false);
-                          }}
-                          className="text-[11px] text-[var(--p-muted)] transition hover:text-white cursor-pointer"
-                        >
-                          Sair do modo livre
-                        </button>
-                      )}
+                            setPracticeUndoStack([]);
+                          }
+                          setSessionStarted(false);
+                          setRevealed(false);
+                        }}
+                        title="Voltar à tela inicial da revisão (Esc)"
+                        className="text-[11px] text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+                      >
+                        {isPracticeMode ? "Sair do modo livre" : "Sair"}
+                      </button>
                     </div>
                   </div>
                   <div className="h-1 w-full overflow-hidden rounded-full bg-white/10">
@@ -734,71 +910,109 @@ export default function ReviewPage() {
               );
             })()}
 
-            <div className="surface-card overflow-hidden">
-              {/* Card metadata header */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.015] px-5 py-3 text-xs">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-medium text-[var(--p-accent)]">
-                    {activeCard.course_title}
-                  </span>
-                  {activeCard.lesson_title && (
-                    <>
-                      <span className="text-[var(--p-muted)]">/</span>
-                      <span className="truncate text-white/75">{activeCard.lesson_title}</span>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 items-center gap-2">
-                  {activeCard.lesson_id && (
-                    <Link
-                      href={`/courses/${activeCard.course_id}?lesson=${activeCard.lesson_id}${
-                        activeCard.timestamp_seconds ? `&t=${activeCard.timestamp_seconds}` : ""
-                      }&play=1`}
-                      className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2 py-0.5 text-[11px] text-white/80 transition hover:border-[var(--p-accent)]/50 hover:text-[var(--p-accent)]"
-                    >
-                      <Clock className="h-3 w-3" />
-                      {activeCard.timestamp_seconds
-                        ? `Ver na aula (${formatDuration(activeCard.timestamp_seconds)})`
-                        : "Ver na aula"}
-                      <ArrowUpRight className="h-3 w-3" />
-                    </Link>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(activeCard)}
-                    aria-label="Editar este flashcard"
-                    title="Editar card"
-                    className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Front */}
-              <div className="min-h-[160px] p-6 sm:p-8">
-                <p className="font-mono-num mb-3 text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
-                  Frente
-                </p>
-                <div className="text-base">
-                  <MarkdownText content={activeCard.front} />
-                </div>
-              </div>
-
-              {/* Back (when revealed) */}
-              {revealed && (
-                <div className="content-reveal border-t border-dashed border-[var(--p-border)] bg-white/[0.02] p-6 sm:p-8">
-                  <p className="font-mono-num mb-3 text-[10px] uppercase tracking-wider text-[var(--p-accent)]">
-                    Resposta
-                  </p>
-                  <MarkdownText content={activeCard.back} />
-                </div>
-              )}
-
-              {/* Action Footer */}
+            {(() => {
+              const remainingCount = isPracticeMode ? practiceQueue.length : dueCards.length;
+              const cardMotionClass = cardExit
+                ? cardExit === "prev"
+                  ? "t-card-out-prev"
+                  : cardExit === "requeue"
+                    ? "t-card-out-requeue"
+                    : "t-card-out-next"
+                : cardAnim === "prev"
+                  ? "t-card-in-prev"
+                  : cardAnim === "requeue"
+                    ? "t-card-in-requeue"
+                    : "t-card-in-next";
+              return (
               <ClickSpark sparkColor="#dafa9c" sparkSize={8} sparkRadius={16} sparkCount={8}>
-                <div className="border-t border-[var(--p-border)] bg-[var(--p-bg)] p-4">
+              <div className="relative pb-2.5">
+                {/* Subtle deck stack behind active flashcard */}
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-6 bottom-0 h-5 rounded-b-[10px] border border-t-0 border-[var(--p-border)]/50 bg-[var(--p-surface)]/45 transition-[opacity,transform] duration-200 ease-out ${
+                    remainingCount >= 3 ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1.5"
+                  }`}
+                />
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-x-3 bottom-1 h-5 rounded-b-[10px] border border-t-0 border-[var(--p-border)]/80 bg-[var(--p-surface)]/75 transition-[opacity,transform] duration-200 ease-out ${
+                    remainingCount >= 2 ? "opacity-100 translate-y-0" : "opacity-0 -translate-y-1.5"
+                  }`}
+                />
+
+                <div
+                  key={`${activeCard.id}-${cardStep}`}
+                  className={`surface-card relative z-10 overflow-hidden ${cardMotionClass}`}
+                >
+                    {/* Card metadata header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.015] px-5 py-3 text-xs">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-medium text-[var(--p-accent)]">
+                          {activeCard.course_title}
+                        </span>
+                        {activeCard.lesson_title && (
+                          <>
+                            <span className="text-[var(--p-muted)]">/</span>
+                            <span className="truncate text-white/75">{activeCard.lesson_title}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        {activeCard.lesson_id && (
+                          <Link
+                            href={`/courses/${activeCard.course_id}?lesson=${activeCard.lesson_id}${
+                              activeCard.timestamp_seconds ? `&t=${activeCard.timestamp_seconds}` : ""
+                            }&play=1`}
+                            className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)] px-2 py-0.5 text-[11px] text-white/80 transition hover:border-[var(--p-accent)]/50 hover:text-[var(--p-accent)]"
+                          >
+                            <Clock className="h-3 w-3" />
+                            {activeCard.timestamp_seconds
+                              ? `Ver na aula (${formatDuration(activeCard.timestamp_seconds)})`
+                              : "Ver na aula"}
+                            <ArrowUpRight className="h-3 w-3" />
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(activeCard)}
+                          aria-label="Editar este flashcard"
+                          title="Editar card"
+                          className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Front */}
+                    <div className="min-h-[160px] p-6 sm:p-8">
+                      <p className="font-mono-num mb-3 text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
+                        Frente
+                      </p>
+                      <div className="text-base">
+                        <MarkdownText content={activeCard.front} />
+                      </div>
+                    </div>
+
+                    {/* Back (smooth grid expand when revealed) */}
+                    <div
+                      className="t-card-answer"
+                      data-open={revealed ? "true" : "false"}
+                      aria-hidden={!revealed}
+                    >
+                      <div className="t-card-answer-inner">
+                        <div className="border-t border-dashed border-[var(--p-border)] bg-white/[0.02] p-6 sm:p-8">
+                          <p className="font-mono-num mb-3 text-[10px] uppercase tracking-wider text-[var(--p-accent)]">
+                            Resposta
+                          </p>
+                          <MarkdownText content={activeCard.back} />
+                        </div>
+                      </div>
+                    </div>
+
+                  {/* Action Footer */}
+                  <div className="border-t border-[var(--p-border)] bg-[var(--p-bg)] p-4">
                   {!revealed ? (
                     <button
                       type="button"
@@ -865,9 +1079,12 @@ export default function ReviewPage() {
                       ))}
                     </div>
                   )}
+                  </div>
                 </div>
+              </div>
               </ClickSpark>
-            </div>
+              );
+            })()}
 
             <div className="flex items-center justify-between gap-3">
               <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
@@ -875,19 +1092,22 @@ export default function ReviewPage() {
                   ? `Restam ${practiceQueue.length} ${practiceQueue.length === 1 ? "card" : "cards"} na prática livre`
                   : `Restam ${dueCards.length} ${dueCards.length === 1 ? "card" : "cards"} nesta fila`}
               </p>
-              {!isPracticeMode && lastReviewed && (
+              {canUndo && (
                 <button
                   type="button"
-                  onClick={handleUndoReview}
+                  onClick={isPracticeMode ? handlePracticeUndo : handleUndoReview}
                   disabled={undoing}
                   title="Desfazer última resposta (Ctrl+Z)"
                   className="inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--p-border)] bg-[var(--p-surface)] px-2.5 py-1 text-[11px] text-[var(--p-muted)] transition hover:text-white cursor-pointer disabled:opacity-50"
                 >
                   <Undo2 className="h-3 w-3" />
-                  Desfazer (Ctrl+Z)
+                  Desfazer
+                  {undoCount > 1 && <span className="font-mono-num opacity-70">({undoCount})</span>}
+                  <span className="hidden opacity-60 sm:inline">· Ctrl+Z</span>
                 </button>
               )}
             </div>
+          </div>
           </div>
           )
         ) : (
@@ -937,6 +1157,7 @@ export default function ReviewPage() {
                   type="button"
                   onClick={() => {
                     setPracticeQueue(null);
+                    setPracticeUndoStack([]);
                     setSessionStarted(false);
                   }}
                   className="btn-secondary text-xs"
@@ -944,10 +1165,10 @@ export default function ReviewPage() {
                   Voltar à revisão
                 </button>
               )}
-              {!isPracticeMode && lastReviewed && (
+              {canUndo && (
                 <button
                   type="button"
-                  onClick={handleUndoReview}
+                  onClick={isPracticeMode ? handlePracticeUndo : handleUndoReview}
                   disabled={undoing}
                   className="btn-secondary text-xs"
                 >
@@ -1249,6 +1470,7 @@ export default function ReviewPage() {
                 <textarea
                   rows={3}
                   required
+                  autoFocus
                   value={newFront}
                   onChange={(e) => setNewFront(e.target.value)}
                   onKeyDown={(e) => {
@@ -1294,18 +1516,23 @@ export default function ReviewPage() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-[var(--p-border)] pt-4">
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="btn-secondary !min-h-[36px] text-xs"
-              >
-                Cancelar
-              </button>
-              <button type="submit" disabled={creating} className="btn-primary !min-h-[36px] text-xs">
-                <Check className="h-3.5 w-3.5" />
-                {creating ? "Salvando..." : "Criar card"}
-              </button>
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--p-border)] pt-4">
+              <span className="font-mono-num text-[10px] text-[var(--p-muted)]">
+                Ctrl+Enter para criar
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="btn-secondary !min-h-[36px] text-xs"
+                >
+                  Cancelar
+                </button>
+                <button type="submit" disabled={creating} className="btn-primary !min-h-[36px] text-xs">
+                  <Check className="h-3.5 w-3.5" />
+                  {creating ? "Salvando..." : "Criar card"}
+                </button>
+              </div>
             </div>
           </form>
       </AnimatedModal>
