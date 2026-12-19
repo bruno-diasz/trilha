@@ -158,9 +158,17 @@ async def start_import_course(
     body: ImportCourseRequest,
     _: User = Depends(require_admin),
 ):
+    target_key = f"telegram:{body.chat_id}"
+    if import_job_manager.find_running_by_target(target_key):
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma importação em andamento para este grupo.",
+        )
+
     job = import_job_manager.create(
         source="telegram",
         initial_log=f"Iniciando importação do Telegram (chat {body.chat_id})...",
+        target_key=target_key,
     )
 
     async def _run() -> None:

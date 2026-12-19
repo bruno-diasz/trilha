@@ -368,9 +368,17 @@ async def start_import_youtube_course(
     body: YouTubeImportRequest,
     _: User = Depends(require_admin),
 ):
+    target_key = f"youtube:{body.playlist_url.strip()}"
+    if import_job_manager.find_running_by_target(target_key):
+        raise HTTPException(
+            status_code=409,
+            detail="Já existe uma importação em andamento para esta playlist.",
+        )
+
     job = import_job_manager.create(
         source="youtube",
         initial_log="Iniciando importação da playlist do YouTube...",
+        target_key=target_key,
     )
 
     async def _run() -> None:

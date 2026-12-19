@@ -53,6 +53,13 @@ async def update_app_settings(
     return AppSettingsOut.model_validate(cfg)
 
 
+@router.get("/api/admin/import-jobs/active", response_model=list[ImportJobStatusOut])
+async def list_active_import_jobs(
+    _: User = Depends(require_admin),
+):
+    return [ImportJobStatusOut(**job.to_dict()) for job in import_job_manager.list_running()]
+
+
 @router.get("/api/admin/import-jobs/{job_id}", response_model=ImportJobStatusOut)
 async def get_import_job_status(
     job_id: str,

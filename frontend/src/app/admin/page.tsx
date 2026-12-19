@@ -97,6 +97,8 @@ type ImportModalTarget =
   | { source: "telegram"; dialog: TelegramDialog }
   | { source: "youtube"; playlistUrl: string };
 
+const ACTIVE_IMPORT_JOB_STORAGE_KEY = "trilha_active_import_job_id";
+
 export default function AdminPage() {
   const { user, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>("import");
@@ -140,7 +142,14 @@ export default function AdminPage() {
   const [ytMsg, setYtMsg] = useState<{ text: string; courseId?: string } | null>(null);
   const [ytErr, setYtErr] = useState<string | null>(null);
   const [activeImportJob, setActiveImportJob] = useState<ImportJobStatus | null>(null);
+  const [resumingImport, setResumingImport] = useState(false);
+  const [hasPendingCoverUpload, setHasPendingCoverUpload] = useState(false);
   const importLogEndRef = useRef<HTMLDivElement | null>(null);
+  const isMountedRef = useRef(true);
+  const pollTokenRef = useRef(0);
+  const pendingCoverUploadRef = useRef(false);
+  const dialogsCountRef = useRef(0);
+  dialogsCountRef.current = dialogs.length;
 
   const [courses, setCourses] = useState<CourseSummary[]>([]);
   const [courseSearch, setCourseSearch] = useState("");
@@ -397,38 +406,149 @@ export default function AdminPage() {
     return () => window.clearInterval(id);
   }, [user, activeTab]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      pollTokenRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    function handleBeforeUnload(e: BeforeUnloadEvent) {
+      if (!pendingCoverUploadRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, []);
+
+  const pollImportJob = useCallback(async (jobId: string): Promise<ImportJobStatus | null> => {
+    const token = ++pollTokenRef.current;
+    try {
+      sessionStorage.setItem(ACTIVE_IMPORT_JOB_STORAGE_KEY, jobId);
+    } catch {
+      // ignore storage errors
+    }
+
+    while (isMountedRef.current && pollTokenRef.current === token) {
+      const status = await apiFetch<ImportJobStatus>(`/api/admin/import-jobs/${jobId}`);
+      if (!isMountedRef.current || pollTokenRef.current !== token) return null;
+      setActiveImportJob(status);
+      if (status.status === "completed" || status.status === "error") {
+        return status;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (user?.role !== "ADMIN") return;
+    let cancelled = false;
+
+    async function resumeActiveOrRecentImport() {
+      try {
+        const running = await apiFetch<ImportJobStatus[]>("/api/admin/import-jobs/active");
+        if (cancelled) return;
+
+        if (running.length > 0) {
+          const job = running[0];
+          setActiveImportJob(job);
+          setResumingImport(true);
+          try {
+            const finalStatus = await pollImportJob(job.id);
+            if (!cancelled && finalStatus?.status === "completed") {
+              await loadAll();
+              if (job.source === "telegram" && dialogsCountRef.current > 0) {
+                await handleLoadDialogs();
+              }
+            }
+          } finally {
+            if (!cancelled) setResumingImport(false);
+          }
+          return;
+        }
+
+        let savedId: string | null = null;
+        try {
+          savedId = sessionStorage.getItem(ACTIVE_IMPORT_JOB_STORAGE_KEY);
+        } catch {
+          savedId = null;
+        }
+        if (!savedId) return;
+
+        const savedJob = await apiFetch<ImportJobStatus>(`/api/admin/import-jobs/${savedId}`);
+        if (cancelled) return;
+        setActiveImportJob(savedJob);
+        if (savedJob.status === "running") {
+          setResumingImport(true);
+          try {
+            const finalStatus = await pollImportJob(savedJob.id);
+            if (!cancelled && finalStatus?.status === "completed") {
+              await loadAll();
+              if (savedJob.source === "telegram" && dialogsCountRef.current > 0) {
+                await handleLoadDialogs();
+              }
+            }
+          } finally {
+            if (!cancelled) setResumingImport(false);
+          }
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          try {
+            sessionStorage.removeItem(ACTIVE_IMPORT_JOB_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    resumeActiveOrRecentImport();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.role, pollImportJob, loadAll]);
+
   async function runImportJob(
     startEndpoint: string,
     body: Record<string, unknown>
-  ): Promise<NonNullable<ImportJobStatus["result"]>> {
+  ): Promise<NonNullable<ImportJobStatus["result"]> | null> {
     const { job_id } = await apiFetch<{ job_id: string }>(startEndpoint, {
       method: "POST",
       body: JSON.stringify(body),
     });
 
-    while (true) {
-      const status = await apiFetch<ImportJobStatus>(`/api/admin/import-jobs/${job_id}`);
-      setActiveImportJob(status);
-      if (status.status === "completed") {
-        if (!status.result) {
-          throw new Error("Importação concluída sem resultado.");
-        }
-        return status.result;
-      }
-      if (status.status === "error") {
-        throw new Error(status.error || "Falha ao importar curso.");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400));
+    const finalStatus = await pollImportJob(job_id);
+    if (!finalStatus) {
+      return null;
     }
+    if (finalStatus.status === "error") {
+      throw new Error(finalStatus.error || "Falha ao importar curso.");
+    }
+    if (!finalStatus.result) {
+      throw new Error("Importação concluída sem resultado.");
+    }
+    return finalStatus.result;
   }
 
   async function handleConfirmYouTubeImport(playlistUrl: string) {
+    const isModule = importDestination === "existing_course" && Boolean(importTargetCourseId);
+    const willUploadCover =
+      !isModule &&
+      ((importCoverMode === "upload" && Boolean(importCoverFile)) ||
+        (importCoverMode === "url" && importCoverUrl.trim().startsWith("http")));
     setYtImporting(true);
     setYtErr(null);
     setYtMsg(null);
     setImportModal(null);
+    pendingCoverUploadRef.current = willUploadCover;
+    setHasPendingCoverUpload(willUploadCover);
     try {
-      const isModule = importDestination === "existing_course" && Boolean(importTargetCourseId);
       const res = await runImportJob("/api/courses/import-youtube/start", {
         playlist_url: playlistUrl,
         ...(isModule
@@ -441,6 +561,7 @@ export default function AdminPage() {
               ...accessModeToPayload(importAccessMode, importAllowedIds),
             }),
       });
+      if (!res) return;
 
       if (!isModule && res.course_id) {
         if (importCoverMode === "upload" && importCoverFile) {
@@ -484,6 +605,8 @@ export default function AdminPage() {
             : "Erro ao importar playlist do YouTube"
       );
     } finally {
+      pendingCoverUploadRef.current = false;
+      setHasPendingCoverUpload(false);
       setYtImporting(false);
     }
   }
@@ -550,10 +673,13 @@ export default function AdminPage() {
       moduleTitle?: string;
     }
   ) {
+    const willUploadCover = Boolean(options?.coverFile || options?.coverUrl?.trim());
     setImportingId(chatId);
     setTgErr(null);
     setTgMsg(null);
     setImportModal(null);
+    pendingCoverUploadRef.current = willUploadCover;
+    setHasPendingCoverUpload(willUploadCover);
     try {
       const res = await runImportJob("/api/telegram/import/start", {
         chat_id: chatId,
@@ -568,6 +694,7 @@ export default function AdminPage() {
               ...(options?.allowedUserIds !== undefined ? { allowed_user_ids: options.allowedUserIds } : {}),
             }),
       });
+      if (!res) return;
 
       if (options?.coverFile && res.course_id) {
         const form = new FormData();
@@ -609,6 +736,8 @@ export default function AdminPage() {
             : "Erro ao importar grupo"
       );
     } finally {
+      pendingCoverUploadRef.current = false;
+      setHasPendingCoverUpload(false);
       setImportingId(null);
     }
   }
@@ -761,6 +890,11 @@ export default function AdminPage() {
     d.title.toLowerCase().includes(dialogSearch.trim().toLowerCase())
   );
   const memberUsers = users.filter((u) => u.role !== "ADMIN");
+  const isImportRunning =
+    activeImportJob?.status === "running" ||
+    resumingImport ||
+    ytImporting ||
+    importingId !== null;
   const activeCoursesCount = courses.filter((c) => !c.is_archived).length;
   const archivedCoursesCount = courses.filter((c) => c.is_archived).length;
   const effectiveArchiveFilter = archivedCoursesCount === 0 ? "active" : courseArchiveFilter;
@@ -791,7 +925,11 @@ export default function AdminPage() {
               key: "import",
               label: (
                 <>
-                  <DownloadCloud className="h-3.5 w-3.5" />
+                  {isImportRunning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--p-accent)]" />
+                  ) : (
+                    <DownloadCloud className="h-3.5 w-3.5" />
+                  )}
                   Importar
                 </>
               ),
@@ -888,6 +1026,14 @@ export default function AdminPage() {
                     </p>
                     <p className="font-mono-num text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
                       Importação · {activeImportJob.source === "youtube" ? "YouTube" : "Telegram"}
+                      {activeImportJob.status === "running" && (
+                        <span className="normal-case tracking-normal">
+                          {" · "}
+                          {hasPendingCoverUpload
+                            ? "mantenha a aba aberta até enviar a capa personalizada"
+                            : "pode sair ou recarregar que continua no servidor"}
+                        </span>
+                      )}
                     </p>
                   </div>
                 </div>
@@ -904,7 +1050,14 @@ export default function AdminPage() {
                   {activeImportJob.status !== "running" && (
                     <button
                       type="button"
-                      onClick={() => setActiveImportJob(null)}
+                      onClick={() => {
+                        setActiveImportJob(null);
+                        try {
+                          sessionStorage.removeItem(ACTIVE_IMPORT_JOB_STORAGE_KEY);
+                        } catch {
+                          // ignore
+                        }
+                      }}
                       aria-label="Fechar log de importação"
                       className="rounded-[6px] p-1 text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white cursor-pointer"
                     >
@@ -1168,7 +1321,7 @@ export default function AdminPage() {
                         onClick={() =>
                           d.already_imported ? handleImportGroup(d.chat_id) : openImportModal(d)
                         }
-                        disabled={importingId === d.chat_id}
+                        disabled={isImportRunning}
                         className={
                           d.already_imported
                             ? "btn-secondary !min-h-[34px] text-xs"
@@ -1210,11 +1363,11 @@ export default function AdminPage() {
             required
             value={ytPlaylistUrl}
             onChange={(e) => setYtPlaylistUrl(e.target.value)}
-            disabled={ytImporting}
+            disabled={isImportRunning}
             placeholder="https://www.youtube.com/playlist?list=..."
             className="field-input flex-1"
           />
-          <button type="submit" disabled={ytImporting || !ytPlaylistUrl.trim()} className="btn-primary shrink-0">
+          <button type="submit" disabled={isImportRunning || !ytPlaylistUrl.trim()} className="btn-primary shrink-0">
             <DownloadCloud className="h-4 w-4" />
             Configurar e importar
           </button>

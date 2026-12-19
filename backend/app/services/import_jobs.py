@@ -19,6 +19,7 @@ class ImportJob:
     logs: list[dict[str, str]] = field(default_factory=list)
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
+    target_key: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -90,9 +91,14 @@ class ImportJobManager:
         for jid in expired:
             self._jobs.pop(jid, None)
 
-    def create(self, source: str, initial_log: Optional[str] = None) -> ImportJob:
+    def create(
+        self,
+        source: str,
+        initial_log: Optional[str] = None,
+        target_key: Optional[str] = None,
+    ) -> ImportJob:
         self._prune()
-        job = ImportJob(id=str(uuid.uuid4()), source=source)
+        job = ImportJob(id=str(uuid.uuid4()), source=source, target_key=target_key)
         if initial_log:
             job.add_log(initial_log, level="info")
         self._jobs[job.id] = job
@@ -101,6 +107,19 @@ class ImportJobManager:
     def get(self, job_id: str) -> Optional[ImportJob]:
         self._prune()
         return self._jobs.get(job_id)
+
+    def list_running(self) -> list[ImportJob]:
+        self._prune()
+        running = [job for job in self._jobs.values() if job.status == "running"]
+        running.sort(key=lambda j: j.created_at, reverse=True)
+        return running
+
+    def find_running_by_target(self, target_key: str) -> Optional[ImportJob]:
+        self._prune()
+        for job in self._jobs.values():
+            if job.status == "running" and job.target_key == target_key:
+                return job
+        return None
 
 
 import_job_manager = ImportJobManager()
