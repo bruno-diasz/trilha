@@ -1,6 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type Ref,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import {
@@ -41,6 +50,413 @@ import { SlidingTabs } from "@/components/SlidingTabs";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatBytes, formatDuration, formatHumanDuration } from "@/lib/format";
 
+const LARGE_COURSE_THRESHOLD = 100;
+const OVERVIEW_PAGE_SIZE = 48;
+const SIDEBAR_WINDOW_SIZE = 60;
+const MATERIALS_PAGE_SIZE = 60;
+
+interface CourseMaterialFile {
+  id: string;
+  title: string;
+  file_name?: string | null;
+  file_size_bytes: number;
+  lesson_id: string;
+  lesson_code?: string | null;
+  lesson_title: string;
+  module_title: string;
+}
+
+interface CourseMaterialLink {
+  id: string;
+  title: string;
+  external_url: string;
+  lesson_id: string;
+  lesson_code?: string | null;
+  lesson_title: string;
+  module_title: string;
+}
+
+function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const cbRef = useRef(onVisible);
+  cbRef.current = onVisible;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          cbRef.current();
+        }
+      },
+      { rootMargin: "420px 0px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return <div ref={ref} className="h-1 w-full" aria-hidden="true" />;
+}
+
+const OverviewLessonRow = memo(function OverviewLessonRow({
+  lesson,
+  isActive,
+  onSelect,
+}: {
+  lesson: Lesson;
+  isActive: boolean;
+  onSelect: (lessonId: string) => void;
+}) {
+  const pct = lesson.progress.is_completed
+    ? 100
+    : lesson.duration_seconds > 0
+      ? Math.min(100, Math.round((lesson.progress.position_seconds / lesson.duration_seconds) * 100))
+      : 0;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(lesson.id)}
+      className={`group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition cursor-pointer ${
+        isActive ? "bg-[var(--p-accent)]/10 text-white" : "text-white/85 hover:bg-white/[0.03]"
+      }`}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <span
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
+            lesson.progress.is_completed
+              ? "border-[var(--p-accent)] bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+              : isActive
+                ? "border-[var(--p-accent)] text-[var(--p-accent)]"
+                : "border-white/25 text-transparent group-hover:border-white/50"
+          }`}
+        >
+          {lesson.progress.is_completed ? (
+            <Check className="h-3 w-3 stroke-[3]" />
+          ) : (
+            <Play className="ml-0.5 h-2.5 w-2.5 fill-current" />
+          )}
+        </span>
+
+        {lesson.lesson_code && (
+          <span className="font-mono-num shrink-0 rounded-[5px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
+            {lesson.lesson_code}
+          </span>
+        )}
+
+        <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-[var(--p-accent)]">
+          {lesson.title}
+        </span>
+      </div>
+
+      <div className="font-mono-num flex shrink-0 items-center gap-3 text-xs text-[var(--p-muted)]">
+        {lesson.is_cached_offline && (
+          <span className="hidden items-center gap-1 text-[11px] text-[var(--p-accent)] sm:inline-flex">
+            <HardDrive className="h-3 w-3" />
+            Offline
+          </span>
+        )}
+        {pct > 0 && pct < 100 && (
+          <div className="hidden h-1 w-14 overflow-hidden rounded-full bg-white/10 sm:block">
+            <div className="h-full bg-[var(--p-accent)]" style={{ width: `${pct}%` }} />
+          </div>
+        )}
+        {lesson.duration_seconds > 0 && <span>{formatDuration(lesson.duration_seconds)}</span>}
+      </div>
+    </button>
+  );
+});
+
+const OverviewLessonCard = memo(function OverviewLessonCard({
+  lesson,
+  fallbackCover,
+  isActive,
+  onSelect,
+}: {
+  lesson: Lesson;
+  fallbackCover: string | null;
+  isActive: boolean;
+  onSelect: (lessonId: string) => void;
+}) {
+  const lessonThumb = mediaUrl(lesson.thumbnail_url);
+  const thumb = lessonThumb || fallbackCover;
+  const isFallbackCover = !lessonThumb && Boolean(fallbackCover);
+  const pct = lesson.progress.is_completed
+    ? 100
+    : lesson.duration_seconds > 0
+      ? Math.min(100, Math.round((lesson.progress.position_seconds / lesson.duration_seconds) * 100))
+      : 0;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(lesson.id)}
+      className={`card-interactive group flex flex-col overflow-hidden text-left ${
+        isActive ? "!border-[var(--p-accent)]" : ""
+      }`}
+    >
+      <div className="relative aspect-video w-full overflow-hidden bg-[#141414]">
+        {thumb ? (
+          <>
+            <img
+              src={thumb}
+              alt={lesson.title}
+              loading="lazy"
+              decoding="async"
+              className={`h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                isFallbackCover ? "opacity-55" : ""
+              }`}
+            />
+            {isFallbackCover && (
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/20" />
+            )}
+          </>
+        ) : (
+          <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(rgba(218,250,156,0.06)_1px,transparent_1px)] [background-size:14px_14px]">
+            <span className="font-mono-num text-lg font-medium text-white/25">
+              {lesson.lesson_code || "AULA"}
+            </span>
+          </div>
+        )}
+
+        <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/40">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)] opacity-0 transition group-hover:opacity-100">
+            <Play className="ml-0.5 h-4 w-4 fill-current" />
+          </span>
+        </div>
+
+        {lesson.lesson_code && (
+          <span className="font-mono-num absolute left-2.5 top-2.5 rounded-[5px] bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
+            {lesson.lesson_code}
+          </span>
+        )}
+
+        {lesson.progress.is_completed && (
+          <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)]">
+            <Check className="h-3 w-3 stroke-[3]" />
+          </span>
+        )}
+
+        {lesson.duration_seconds > 0 && (
+          <span className="font-mono-num absolute bottom-2 right-2 rounded-[5px] bg-black/80 px-1.5 py-0.5 text-[10px] text-white">
+            {formatDuration(lesson.duration_seconds)}
+          </span>
+        )}
+
+        {pct > 0 && (
+          <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/15">
+            <div className="h-full bg-[var(--p-accent)]" style={{ width: `${pct}%` }} />
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-1 flex-col p-3.5">
+        <p className="line-clamp-2 text-xs font-medium leading-snug text-white group-hover:text-[var(--p-accent)]">
+          {lesson.title}
+        </p>
+        {lesson.is_cached_offline && (
+          <span className="font-mono-num mt-2 inline-flex items-center gap-1 text-[10px] text-[var(--p-accent)]">
+            <HardDrive className="h-2.5 w-2.5" />
+            Offline pronto
+          </span>
+        )}
+      </div>
+    </button>
+  );
+});
+
+const SidebarLessonRow = memo(function SidebarLessonRow({
+  lesson,
+  isActive,
+  itemRef,
+  onSelect,
+}: {
+  lesson: Lesson;
+  isActive: boolean;
+  itemRef: Ref<HTMLButtonElement> | null;
+  onSelect: (lessonId: string) => void;
+}) {
+  return (
+    <button
+      ref={itemRef}
+      type="button"
+      onClick={() => onSelect(lesson.id)}
+      className={`flex w-full items-start gap-3 px-4 py-3 text-left transition cursor-pointer ${
+        isActive ? "bg-[var(--p-accent)]/12 text-white" : "text-white/80 hover:bg-white/[0.03]"
+      }`}
+    >
+      <span
+        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+          lesson.progress.is_completed
+            ? "border-[var(--p-accent)] bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
+            : isActive
+              ? "border-[var(--p-accent)]"
+              : "border-white/25"
+        }`}
+      >
+        {lesson.progress.is_completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="line-clamp-2 text-xs font-medium leading-snug">
+          {lesson.lesson_code && (
+            <span className="font-mono-num mr-1.5 text-[var(--p-accent)]">
+              {lesson.lesson_code}
+            </span>
+          )}
+          {lesson.title}
+        </p>
+        <div className="font-mono-num mt-1 flex items-center gap-2 text-[10px] text-[var(--p-muted)]">
+          {lesson.duration_seconds > 0 && <span>{formatDuration(lesson.duration_seconds)}</span>}
+          {lesson.is_cached_offline && (
+            <span className="inline-flex items-center gap-0.5 text-[var(--p-accent)]">
+              <HardDrive className="h-2.5 w-2.5" />
+              Offline
+            </span>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+});
+
+const CourseMaterialsView = memo(function CourseMaterialsView({
+  files,
+  links,
+  onOpenLesson,
+}: {
+  files: CourseMaterialFile[];
+  links: CourseMaterialLink[];
+  onOpenLesson: (lessonId: string) => void;
+}) {
+  const [filesLimit, setFilesLimit] = useState(MATERIALS_PAGE_SIZE);
+  const [linksLimit, setLinksLimit] = useState(MATERIALS_PAGE_SIZE);
+  const totalCount = files.length + links.length;
+
+  return (
+    <div className="space-y-8">
+      {totalCount === 0 ? (
+        <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
+          <FileText className="h-7 w-7 text-[var(--p-muted)]" />
+          <h3 className="mt-3 text-sm font-medium text-white">
+            Nenhum material complementar encontrado
+          </h3>
+          <p className="mt-1 max-w-md text-xs text-[var(--p-muted)]">
+            Este curso não possui PDFs, ZIPs ou links anexados nas mensagens importadas.
+          </p>
+        </div>
+      ) : (
+        <>
+          {files.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between border-b border-[var(--p-border)] pb-2">
+                <h3 className="text-sm font-medium text-white">Arquivos para download</h3>
+                <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                  {files.length} {files.length === 1 ? "arquivo" : "arquivos"}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {files.slice(0, filesLimit).map((file) => (
+                  <div key={file.id} className="surface-card flex flex-col justify-between gap-3 p-4">
+                    <div className="min-w-0 space-y-1">
+                      <p className="line-clamp-2 text-sm font-medium text-white">{file.title}</p>
+                      <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
+                        {formatBytes(file.file_size_bytes)}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onOpenLesson(file.lesson_id)}
+                        className="block truncate text-left text-[11px] text-[var(--p-muted)] transition hover:text-[var(--p-accent)] cursor-pointer"
+                      >
+                        {file.lesson_code ? `${file.lesson_code} · ` : ""}
+                        {file.lesson_title}
+                      </button>
+                    </div>
+                    <a
+                      href={attachmentDownloadUrl(file.id)}
+                      className="btn-secondary !min-h-[36px] w-full text-xs"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                      Baixar arquivo
+                    </a>
+                  </div>
+                ))}
+              </div>
+              {files.length > filesLimit && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setFilesLimit((n) => n + MATERIALS_PAGE_SIZE)}
+                    className="btn-secondary !min-h-[34px] text-xs"
+                  >
+                    Mostrar mais arquivos ({files.length - filesLimit} restantes)
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {links.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-baseline justify-between border-b border-[var(--p-border)] pb-2">
+                <h3 className="text-sm font-medium text-white">Links do curso</h3>
+                <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                  {links.length} {links.length === 1 ? "link" : "links"}
+                </span>
+              </div>
+              <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
+                {links.slice(0, linksLimit).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--p-accent)]" />
+                        <a
+                          href={item.external_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="truncate font-medium text-white hover:text-[var(--p-accent)]"
+                        >
+                          {item.title}
+                        </a>
+                      </div>
+                      <p className="truncate pl-5 text-[11px] text-[var(--p-muted)]">
+                        {item.external_url}
+                      </p>
+                    </div>
+                    <a
+                      href={item.external_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-secondary !min-h-[34px] shrink-0 text-xs"
+                    >
+                      Abrir link
+                      <ExternalLink className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+                    </a>
+                  </div>
+                ))}
+              </div>
+              {links.length > linksLimit && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLinksLimit((n) => n + MATERIALS_PAGE_SIZE)}
+                    className="btn-secondary !min-h-[34px] text-xs"
+                  >
+                    Mostrar mais links ({links.length - linksLimit} restantes)
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
 export default function CoursePlayerPage() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
@@ -50,6 +466,14 @@ export default function CoursePlayerPage() {
   const showCourseSpinner = useDelayedLoading(!course, 160);
   const [activeLessonId, setActiveLessonId] = useState<string | null>(null);
   const [collapsedModules, setCollapsedModules] = useState<Record<string, boolean>>({});
+  const [overviewLimits, setOverviewLimits] = useState<Record<string, number>>({});
+  const [sidebarWindows, setSidebarWindows] = useState<Record<string, { start: number; end: number }>>({});
+  const [sidebarFilterLimits, setSidebarFilterLimits] = useState<Record<string, number>>({});
+  const [courseMaterials, setCourseMaterials] = useState<{
+    files: CourseMaterialFile[];
+    links: CourseMaterialLink[];
+  }>({ files: [], links: [] });
+  const initializedCourseIdRef = useRef<string | null>(null);
 
   const shouldOpenPlayer = Boolean(searchParams.get("lesson") || searchParams.get("play"));
   const [isPlayerMode, setIsPlayerMode] = useState<boolean>(shouldOpenPlayer);
@@ -68,6 +492,11 @@ export default function CoursePlayerPage() {
     });
   }
   const [lessonFilter, setLessonFilter] = useState<string>("");
+  const deferredLessonFilter = useDeferredValue(lessonFilter);
+
+  useEffect(() => {
+    setSidebarFilterLimits({});
+  }, [deferredLessonFilter]);
   const [notesVersion, setNotesVersion] = useState(0);
   const [flashcardsVersion, setFlashcardsVersion] = useState(0);
   const [lessonMarkers, setLessonMarkers] = useState<TimelineMarker[]>([]);
@@ -104,6 +533,37 @@ export default function CoursePlayerPage() {
   const loadCourse = useCallback(async () => {
     if (!params.id) return;
     const data = await apiFetch<CourseDetail>(`/api/courses/${params.id}`);
+    const files: CourseMaterialFile[] = [];
+    const links: CourseMaterialLink[] = [];
+    for (const mod of data.modules) {
+      for (const lesson of mod.lessons) {
+        for (const att of lesson.attachments) {
+          if (att.external_url) {
+            links.push({
+              id: att.id,
+              title: att.title,
+              external_url: att.external_url,
+              lesson_id: lesson.id,
+              lesson_code: lesson.lesson_code,
+              lesson_title: lesson.title,
+              module_title: mod.title,
+            });
+          } else {
+            files.push({
+              id: att.id,
+              title: att.title,
+              file_name: att.file_name,
+              file_size_bytes: att.file_size_bytes,
+              lesson_id: lesson.id,
+              lesson_code: lesson.lesson_code,
+              lesson_title: lesson.title,
+              module_title: mod.title,
+            });
+          }
+        }
+      }
+    }
+    setCourseMaterials({ files, links });
     setCourse(data);
     return data;
   }, [params.id]);
@@ -114,12 +574,36 @@ export default function CoursePlayerPage() {
       if (!data) return;
       const requested = searchParams.get("lesson");
       const allLessons = data.modules.flatMap((m) => m.lessons);
+      let initialLessonId: string | null = null;
       if (requested && allLessons.some((l) => l.id === requested)) {
-        setActiveLessonId(requested);
+        initialLessonId = requested;
       } else if (data.last_lesson_id && allLessons.some((l) => l.id === data.last_lesson_id)) {
-        setActiveLessonId(data.last_lesson_id);
+        initialLessonId = data.last_lesson_id;
       } else if (allLessons.length > 0) {
-        setActiveLessonId(allLessons[0].id);
+        initialLessonId = allLessons[0].id;
+      }
+      if (initialLessonId) {
+        setActiveLessonId(initialLessonId);
+      }
+
+      // For large courses (>100 lessons with multiple modules), start with only the active module open
+      if (initializedCourseIdRef.current !== data.id) {
+        initializedCourseIdRef.current = data.id;
+        setOverviewLimits({});
+        setSidebarWindows({});
+        if (data.total_lessons > LARGE_COURSE_THRESHOLD && data.modules.length > 1) {
+          const ownerMod =
+            (initialLessonId &&
+              data.modules.find((m) => m.lessons.some((l) => l.id === initialLessonId))) ||
+            data.modules[0];
+          const initialCollapsed: Record<string, boolean> = {};
+          for (const mod of data.modules) {
+            initialCollapsed[mod.id] = ownerMod ? mod.id !== ownerMod.id : true;
+          }
+          setCollapsedModules(initialCollapsed);
+        } else {
+          setCollapsedModules({});
+        }
       }
     });
   }, [user, loadCourse, searchParams]);
@@ -173,7 +657,7 @@ export default function CoursePlayerPage() {
 
   const filteredModules = useMemo(() => {
     if (!course) return [];
-    const term = lessonFilter.trim().toLowerCase();
+    const term = deferredLessonFilter.trim().toLowerCase();
     if (!term) return course.modules;
     return course.modules
       .map((mod) => {
@@ -186,102 +670,74 @@ export default function CoursePlayerPage() {
         return { ...mod, lessons };
       })
       .filter((mod) => mod.lessons.length > 0);
-  }, [course, lessonFilter]);
-
-  const courseMaterials = useMemo(() => {
-    const files: Array<{
-      id: string;
-      title: string;
-      file_name?: string | null;
-      file_size_bytes: number;
-      lesson_id: string;
-      lesson_code?: string | null;
-      lesson_title: string;
-      module_title: string;
-    }> = [];
-    const links: Array<{
-      id: string;
-      title: string;
-      external_url: string;
-      lesson_id: string;
-      lesson_code?: string | null;
-      lesson_title: string;
-      module_title: string;
-    }> = [];
-
-    if (!course) return { files, links };
-
-    for (const mod of course.modules) {
-      for (const lesson of mod.lessons) {
-        for (const att of lesson.attachments) {
-          if (att.external_url) {
-            links.push({
-              id: att.id,
-              title: att.title,
-              external_url: att.external_url,
-              lesson_id: lesson.id,
-              lesson_code: lesson.lesson_code,
-              lesson_title: lesson.title,
-              module_title: mod.title,
-            });
-          } else {
-            files.push({
-              id: att.id,
-              title: att.title,
-              file_name: att.file_name,
-              file_size_bytes: att.file_size_bytes,
-              lesson_id: lesson.id,
-              lesson_code: lesson.lesson_code,
-              lesson_title: lesson.title,
-              module_title: mod.title,
-            });
-          }
-        }
-      }
-    }
-    return { files, links };
-  }, [course]);
+  }, [course, deferredLessonFilter]);
 
   const totalMaterialsCount = courseMaterials.files.length + courseMaterials.links.length;
   const activeIndex = flatLessons.findIndex((l) => l.id === activeLessonId);
   const activeLesson = activeIndex >= 0 ? flatLessons[activeIndex] : null;
   const hasPrev = activeIndex > 0;
   const hasNext = activeIndex >= 0 && activeIndex < flatLessons.length - 1;
+  const fallbackCoverUrl = useMemo(() => mediaUrl(course?.cover_url), [course?.cover_url]);
 
   const handleProgressUpdated = useCallback(
     (lessonId: string, position: number, isCompleted: boolean) => {
       setCourse((prev) => {
         if (!prev) return prev;
-        let completedTotal = 0;
-        let lessonTotal = 0;
-        const modules = prev.modules.map((mod) => {
-          let modCompleted = 0;
-          const lessons = mod.lessons.map((l) => {
-            lessonTotal++;
-            const updated =
-              l.id === lessonId
-                ? {
-                    ...l,
-                    progress: {
-                      ...l.progress,
-                      position_seconds: position,
-                      is_completed: isCompleted,
-                    },
-                  }
-                : l;
-            if (updated.progress.is_completed) {
-              modCompleted++;
-              completedTotal++;
-            }
-            return updated;
-          });
-          return { ...mod, completed_lessons: modCompleted, lessons };
-        });
+        let modIdx = -1;
+        let lesIdx = -1;
+        for (let i = 0; i < prev.modules.length; i++) {
+          const idx = prev.modules[i].lessons.findIndex((l) => l.id === lessonId);
+          if (idx >= 0) {
+            modIdx = i;
+            lesIdx = idx;
+            break;
+          }
+        }
+        if (modIdx < 0) return prev;
+
+        const targetMod = prev.modules[modIdx];
+        const targetLesson = targetMod.lessons[lesIdx];
+        if (
+          targetLesson.progress.position_seconds === position &&
+          targetLesson.progress.is_completed === isCompleted
+        ) {
+          return prev;
+        }
+
+        const wasCompleted = targetLesson.progress.is_completed;
+        const completedDelta = (isCompleted ? 1 : 0) - (wasCompleted ? 1 : 0);
+        const oldRem = wasCompleted
+          ? 0
+          : Math.max(0, targetLesson.duration_seconds - targetLesson.progress.position_seconds);
+        const newRem = isCompleted ? 0 : Math.max(0, targetLesson.duration_seconds - position);
+
+        const nextLessons = targetMod.lessons.slice();
+        nextLessons[lesIdx] = {
+          ...targetLesson,
+          progress: {
+            ...targetLesson.progress,
+            position_seconds: position,
+            is_completed: isCompleted,
+          },
+        };
+
+        const nextModules = prev.modules.slice();
+        nextModules[modIdx] = {
+          ...targetMod,
+          completed_lessons: Math.max(0, targetMod.completed_lessons + completedDelta),
+          lessons: nextLessons,
+        };
+
+        const nextCompletedTotal = Math.max(0, prev.completed_lessons + completedDelta);
         return {
           ...prev,
-          completed_lessons: completedTotal,
-          progress_percent: lessonTotal > 0 ? Math.round((completedTotal / lessonTotal) * 1000) / 10 : 0,
-          modules,
+          completed_lessons: nextCompletedTotal,
+          remaining_duration_seconds: Math.max(0, prev.remaining_duration_seconds + (newRem - oldRem)),
+          progress_percent:
+            prev.total_lessons > 0
+              ? Math.round((nextCompletedTotal / prev.total_lessons) * 1000) / 10
+              : 0,
+          modules: nextModules,
         };
       });
     },
@@ -291,15 +747,17 @@ export default function CoursePlayerPage() {
   const handleThumbnailCaptured = useCallback((lessonId: string, thumbnailUrl: string) => {
     setCourse((prev) => {
       if (!prev) return prev;
-      return {
-        ...prev,
-        modules: prev.modules.map((m) => ({
-          ...m,
-          lessons: m.lessons.map((l) =>
-            l.id === lessonId ? { ...l, thumbnail_url: thumbnailUrl } : l
-          ),
-        })),
+      const modIdx = prev.modules.findIndex((m) => m.lessons.some((l) => l.id === lessonId));
+      if (modIdx < 0) return prev;
+      const targetMod = prev.modules[modIdx];
+      const nextModules = prev.modules.slice();
+      nextModules[modIdx] = {
+        ...targetMod,
+        lessons: targetMod.lessons.map((l) =>
+          l.id === lessonId ? { ...l, thumbnail_url: thumbnailUrl } : l
+        ),
       };
+      return { ...prev, modules: nextModules };
     });
   }, []);
 
@@ -330,12 +788,27 @@ export default function CoursePlayerPage() {
     }
   }
 
-  // Auto-expand active module & smoothly scroll playlist to the current lesson
+  // Auto-expand active module, ensure sidebar window covers active lesson, and smoothly scroll to it
   useEffect(() => {
     if (!isPlayerMode || !activeLessonId || !course) return;
     const ownerMod = course.modules.find((m) => m.lessons.some((l) => l.id === activeLessonId));
-    if (ownerMod && collapsedModules[ownerMod.id]) {
-      setCollapsedModules((prev) => ({ ...prev, [ownerMod.id]: false }));
+    if (ownerMod) {
+      if (collapsedModules[ownerMod.id]) {
+        setCollapsedModules((prev) => ({ ...prev, [ownerMod.id]: false }));
+      }
+      const idx = ownerMod.lessons.findIndex((l) => l.id === activeLessonId);
+      if (idx >= 0) {
+        setSidebarWindows((prev) => {
+          const cur = prev[ownerMod.id];
+          if (cur && idx >= cur.start && idx < cur.end) return prev;
+          const start =
+            idx < SIDEBAR_WINDOW_SIZE
+              ? 0
+              : Math.max(0, idx - Math.floor(SIDEBAR_WINDOW_SIZE / 3));
+          const end = Math.min(ownerMod.lessons.length, start + SIDEBAR_WINDOW_SIZE);
+          return { ...prev, [ownerMod.id]: { start, end } };
+        });
+      }
     }
     const timer = setTimeout(() => {
       activeLessonItemRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -356,7 +829,7 @@ export default function CoursePlayerPage() {
     }
   }
 
-  function openLessonInPlayer(lessonId: string, autoPlay = true) {
+  const openLessonInPlayer = useCallback((lessonId: string, autoPlay = true) => {
     setInitialTimeSeconds(null);
     setActiveLessonId(lessonId);
     setAutoStartVideo(autoPlay);
@@ -364,7 +837,30 @@ export default function CoursePlayerPage() {
     if (typeof document === "undefined" || !document.fullscreenElement) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-  }
+  }, []);
+
+  const handleSelectOverviewLesson = useCallback(
+    (lessonId: string) => openLessonInPlayer(lessonId, true),
+    [openLessonInPlayer]
+  );
+
+  const handleOpenMaterialLesson = useCallback(
+    (lessonId: string) => openLessonInPlayer(lessonId, false),
+    [openLessonInPlayer]
+  );
+
+  const handleSelectSidebarLesson = useCallback((lessonId: string) => {
+    setInitialTimeSeconds(null);
+    setAutoStartVideo(true);
+    setActiveLessonId(lessonId);
+  }, []);
+
+  const loadMoreOverviewLessons = useCallback((modId: string, step: number) => {
+    setOverviewLimits((prev) => ({
+      ...prev,
+      [modId]: (prev[modId] ?? OVERVIEW_PAGE_SIZE) + step,
+    }));
+  }, []);
 
   if (!course) {
     return (
@@ -376,106 +872,13 @@ export default function CoursePlayerPage() {
     );
   }
 
-  const MaterialsSection = () => (
-    <div className="space-y-8">
-      {totalMaterialsCount === 0 ? (
-        <div className="surface-card flex flex-col items-center justify-center px-6 py-16 text-center">
-          <FileText className="h-7 w-7 text-[var(--p-muted)]" />
-          <h3 className="mt-3 text-sm font-medium text-white">
-            Nenhum material complementar encontrado
-          </h3>
-          <p className="mt-1 max-w-md text-xs text-[var(--p-muted)]">
-            Este curso não possui PDFs, ZIPs ou links anexados nas mensagens importadas.
-          </p>
-        </div>
-      ) : (
-        <>
-          {courseMaterials.files.length > 0 && (
-            <section className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-[var(--p-border)] pb-2">
-                <h3 className="text-sm font-medium text-white">Arquivos para download</h3>
-                <span className="font-mono-num text-xs text-[var(--p-muted)]">
-                  {courseMaterials.files.length} {courseMaterials.files.length === 1 ? "arquivo" : "arquivos"}
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {courseMaterials.files.map((file) => (
-                  <div key={file.id} className="surface-card flex flex-col justify-between gap-3 p-4">
-                    <div className="min-w-0 space-y-1">
-                      <p className="line-clamp-2 text-sm font-medium text-white">{file.title}</p>
-                      <p className="font-mono-num text-[11px] text-[var(--p-muted)]">
-                        {formatBytes(file.file_size_bytes)}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => openLessonInPlayer(file.lesson_id, false)}
-                        className="block truncate text-left text-[11px] text-[var(--p-muted)] transition hover:text-[var(--p-accent)]"
-                      >
-                        {file.lesson_code ? `${file.lesson_code} · ` : ""}
-                        {file.lesson_title}
-                      </button>
-                    </div>
-                    <a
-                      href={attachmentDownloadUrl(file.id)}
-                      className="btn-secondary !min-h-[36px] w-full text-xs"
-                    >
-                      <Download className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                      Baixar arquivo
-                    </a>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {courseMaterials.links.length > 0 && (
-            <section className="space-y-3">
-              <div className="flex items-baseline justify-between border-b border-[var(--p-border)] pb-2">
-                <h3 className="text-sm font-medium text-white">Links do curso</h3>
-                <span className="font-mono-num text-xs text-[var(--p-muted)]">
-                  {courseMaterials.links.length} {courseMaterials.links.length === 1 ? "link" : "links"}
-                </span>
-              </div>
-              <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
-                {courseMaterials.links.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <Link2 className="h-3.5 w-3.5 shrink-0 text-[var(--p-accent)]" />
-                        <a
-                          href={item.external_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="truncate font-medium text-white hover:text-[var(--p-accent)]"
-                        >
-                          {item.title}
-                        </a>
-                      </div>
-                      <p className="truncate pl-5 text-[11px] text-[var(--p-muted)]">
-                        {item.external_url}
-                      </p>
-                    </div>
-                    <a
-                      href={item.external_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn-secondary !min-h-[34px] shrink-0 text-xs"
-                    >
-                      Abrir link
-                      <ExternalLink className="h-3.5 w-3.5 text-[var(--p-accent)]" />
-                    </a>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
-    </div>
+  const isLargeCourse = course.total_lessons > LARGE_COURSE_THRESHOLD;
+  const hasActiveFilter = deferredLessonFilter.trim().length > 0;
+  const openOverviewModulesCount = filteredModules.reduce(
+    (acc, mod) => acc + (!collapsedModules[mod.id] || hasActiveFilter ? 1 : 0),
+    0
   );
+  const defaultOverviewLimit = openOverviewModulesCount > 6 ? 24 : OVERVIEW_PAGE_SIZE;
 
   return (
     <div className="content-reveal mx-auto w-full max-w-[1360px] px-4 py-5 sm:px-8 sm:py-7">
@@ -667,7 +1070,11 @@ export default function CoursePlayerPage() {
           </div>
 
           {overviewTab === "materials" ? (
-            <MaterialsSection />
+            <CourseMaterialsView
+              files={courseMaterials.files}
+              links={courseMaterials.links}
+              onOpenLesson={handleOpenMaterialLesson}
+            />
           ) : filteredModules.length === 0 ? (
             <div className="surface-card py-14 text-center text-xs text-[var(--p-muted)]">
               Nenhuma aula encontrada para &ldquo;{lessonFilter}&rdquo;.
@@ -675,10 +1082,80 @@ export default function CoursePlayerPage() {
           ) : (
             <div className="space-y-6">
               {filteredModules.map((mod) => {
-                const isCollapsed = !!collapsedModules[mod.id] && !lessonFilter.trim();
+                const isCollapsed = !!collapsedModules[mod.id] && !hasActiveFilter;
                 const isOpen = !isCollapsed;
+                const useSmoothCssAcc = !isLargeCourse;
+                const shouldBuildBody = useSmoothCssAcc || isOpen;
+                const limit = overviewLimits[mod.id] ?? defaultOverviewLimit;
+                const visibleLessons = shouldBuildBody
+                  ? mod.lessons.length > limit
+                    ? mod.lessons.slice(0, limit)
+                    : mod.lessons
+                  : [];
+                const remaining = mod.lessons.length - visibleLessons.length;
+
+                const lessonsBody = shouldBuildBody ? (
+                  <>
+                    {overviewLayout === "list" ? (
+                      <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
+                        {visibleLessons.map((lesson) => (
+                          <OverviewLessonRow
+                            key={lesson.id}
+                            lesson={lesson}
+                            isActive={lesson.id === activeLessonId}
+                            onSelect={handleSelectOverviewLesson}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        {visibleLessons.map((lesson) => (
+                          <OverviewLessonCard
+                            key={lesson.id}
+                            lesson={lesson}
+                            fallbackCover={fallbackCoverUrl}
+                            isActive={lesson.id === activeLessonId}
+                            onSelect={handleSelectOverviewLesson}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {remaining > 0 && (
+                      <div className="mt-4 flex flex-col items-center gap-2.5">
+                        {openOverviewModulesCount <= 2 && (
+                          <LoadMoreSentinel
+                            onVisible={() => loadMoreOverviewLessons(mod.id, OVERVIEW_PAGE_SIZE)}
+                          />
+                        )}
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                            Mostrando {visibleLessons.length} de {mod.lessons.length} aulas
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => loadMoreOverviewLessons(mod.id, OVERVIEW_PAGE_SIZE)}
+                            className="btn-secondary !min-h-[34px] text-xs"
+                          >
+                            Carregar mais {Math.min(OVERVIEW_PAGE_SIZE, remaining)}
+                          </button>
+                          {remaining > OVERVIEW_PAGE_SIZE && (
+                            <button
+                              type="button"
+                              onClick={() => loadMoreOverviewLessons(mod.id, 240)}
+                              className="btn-secondary !min-h-[34px] text-xs"
+                            >
+                              +{Math.min(240, remaining)} aulas
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : null;
+
                 return (
-                <section key={mod.id} className="t-acc" data-open={isOpen ? "true" : "false"}>
+                <section key={mod.id} className={useSmoothCssAcc ? "t-acc" : ""} data-open={isOpen ? "true" : "false"}>
                   <button
                     type="button"
                     aria-expanded={isOpen}
@@ -702,175 +1179,13 @@ export default function CoursePlayerPage() {
                     </span>
                   </button>
 
-                  <div className="t-acc-panel">
-                    <div className="t-acc-panel-inner pt-4">
-                    {overviewLayout === "list" ? (
-                      <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
-                        {mod.lessons.map((lesson) => {
-                          const isActive = lesson.id === activeLessonId;
-                          const pct = lesson.progress.is_completed
-                            ? 100
-                            : lesson.duration_seconds > 0
-                            ? Math.min(100, Math.round((lesson.progress.position_seconds / lesson.duration_seconds) * 100))
-                            : 0;
-                          return (
-                            <button
-                              key={lesson.id}
-                              type="button"
-                              onClick={() => openLessonInPlayer(lesson.id, true)}
-                              className={`group flex w-full items-center justify-between gap-4 px-4 py-3 text-left transition cursor-pointer ${
-                                isActive
-                                  ? "bg-[var(--p-accent)]/10 text-white"
-                                  : "text-white/85 hover:bg-white/[0.03]"
-                              }`}
-                            >
-                              <div className="flex min-w-0 flex-1 items-center gap-3">
-                                <span
-                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition ${
-                                    lesson.progress.is_completed
-                                      ? "border-[var(--p-accent)] bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                                      : isActive
-                                      ? "border-[var(--p-accent)] text-[var(--p-accent)]"
-                                      : "border-white/25 text-transparent group-hover:border-white/50"
-                                  }`}
-                                >
-                                  {lesson.progress.is_completed ? (
-                                    <Check className="h-3 w-3 stroke-[3]" />
-                                  ) : (
-                                    <Play className="ml-0.5 h-2.5 w-2.5 fill-current" />
-                                  )}
-                                </span>
-
-                                {lesson.lesson_code && (
-                                  <span className="font-mono-num shrink-0 rounded-[5px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
-                                    {lesson.lesson_code}
-                                  </span>
-                                )}
-
-                                <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-[var(--p-accent)]">
-                                  {lesson.title}
-                                </span>
-                              </div>
-
-                              <div className="font-mono-num flex shrink-0 items-center gap-3 text-xs text-[var(--p-muted)]">
-                                {lesson.is_cached_offline && (
-                                  <span className="hidden items-center gap-1 text-[11px] text-[var(--p-accent)] sm:inline-flex">
-                                    <HardDrive className="h-3 w-3" />
-                                    Offline
-                                  </span>
-                                )}
-                                {pct > 0 && pct < 100 && (
-                                  <div className="hidden h-1 w-14 overflow-hidden rounded-full bg-white/10 sm:block">
-                                    <div
-                                      className="h-full bg-[var(--p-accent)]"
-                                      style={{ width: `${pct}%` }}
-                                    />
-                                  </div>
-                                )}
-                                {lesson.duration_seconds > 0 && (
-                                  <span>{formatDuration(lesson.duration_seconds)}</span>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                    {mod.lessons.map((lesson) => {
-                      const lessonThumb = mediaUrl(lesson.thumbnail_url);
-                      const fallbackCover = mediaUrl(course.cover_url);
-                      const thumb = lessonThumb || fallbackCover;
-                      const isFallbackCover = !lessonThumb && Boolean(fallbackCover);
-                      const isActive = lesson.id === activeLessonId;
-                      const pct = lesson.progress.is_completed
-                        ? 100
-                        : lesson.duration_seconds > 0
-                        ? Math.min(100, Math.round((lesson.progress.position_seconds / lesson.duration_seconds) * 100))
-                        : 0;
-
-                      return (
-                        <button
-                          key={lesson.id}
-                          type="button"
-                          onClick={() => openLessonInPlayer(lesson.id, true)}
-                          className={`card-interactive group flex flex-col overflow-hidden text-left ${
-                            isActive ? "!border-[var(--p-accent)]" : ""
-                          }`}
-                        >
-                          <div className="relative aspect-video w-full overflow-hidden bg-[#141414]">
-                            {thumb ? (
-                              <>
-                                <img
-                                  src={thumb}
-                                  alt={lesson.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  className={`h-full w-full object-cover will-change-transform [backface-visibility:hidden] transition-transform duration-300 group-hover:scale-[1.03] ${
-                                    isFallbackCover ? "opacity-55" : ""
-                                  }`}
-                                />
-                                {isFallbackCover && (
-                                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/20" />
-                                )}
-                              </>
-                            ) : (
-                              <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(rgba(218,250,156,0.06)_1px,transparent_1px)] [background-size:14px_14px]">
-                                <span className="font-mono-num text-lg font-medium text-white/25">
-                                  {lesson.lesson_code || "AULA"}
-                                </span>
-                              </div>
-                            )}
-
-                            <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors group-hover:bg-black/40">
-                              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)] opacity-0 transition group-hover:opacity-100">
-                                <Play className="ml-0.5 h-4 w-4 fill-current" />
-                              </span>
-                            </div>
-
-                            {lesson.lesson_code && (
-                              <span className="font-mono-num absolute left-2.5 top-2.5 rounded-[5px] bg-black/80 px-1.5 py-0.5 text-[11px] font-medium text-[var(--p-accent)]">
-                                {lesson.lesson_code}
-                              </span>
-                            )}
-
-                            {lesson.progress.is_completed && (
-                              <span className="absolute right-2.5 top-2.5 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)]">
-                                <Check className="h-3 w-3 stroke-[3]" />
-                              </span>
-                            )}
-
-                            {lesson.duration_seconds > 0 && (
-                              <span className="font-mono-num absolute bottom-2 right-2 rounded-[5px] bg-black/80 px-1.5 py-0.5 text-[10px] text-white">
-                                {formatDuration(lesson.duration_seconds)}
-                              </span>
-                            )}
-
-                            {pct > 0 && (
-                              <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/15">
-                                <div className="h-full bg-[var(--p-accent)]" style={{ width: `${pct}%` }} />
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex flex-1 flex-col p-3.5">
-                            <p className="line-clamp-2 text-xs font-medium leading-snug text-white group-hover:text-[var(--p-accent)]">
-                              {lesson.title}
-                            </p>
-                            {lesson.is_cached_offline && (
-                              <span className="font-mono-num mt-2 inline-flex items-center gap-1 text-[10px] text-[var(--p-accent)]">
-                                <HardDrive className="h-2.5 w-2.5" />
-                                Offline pronto
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                    )}
+                  {useSmoothCssAcc ? (
+                    <div className="t-acc-panel">
+                      <div className="t-acc-panel-inner pt-4">{lessonsBody}</div>
                     </div>
-                  </div>
+                  ) : (
+                    isOpen && <div className="content-reveal pt-4">{lessonsBody}</div>
+                  )}
                 </section>
                 );
               })}
@@ -1043,7 +1358,11 @@ export default function CoursePlayerPage() {
                         </p>
                       )
                     ) : playerTab === "materials" ? (
-                      <MaterialsSection />
+                      <CourseMaterialsView
+                        files={courseMaterials.files}
+                        links={courseMaterials.links}
+                        onOpenLesson={handleOpenMaterialLesson}
+                      />
                     ) : playerTab === "notes" ? (
                       <NotesPanel
                         courseId={course.id}
@@ -1113,10 +1432,93 @@ export default function CoursePlayerPage() {
 
             <div className="flex-1 divide-y divide-[var(--p-border)] overflow-y-auto">
               {filteredModules.map((mod) => {
-                const collapsed = !!collapsedModules[mod.id];
+                const collapsed = !!collapsedModules[mod.id] && !hasActiveFilter;
                 const isOpen = !collapsed;
+                const useSmoothCssAcc = !isLargeCourse;
+                const shouldBuildSidebar = useSmoothCssAcc || isOpen;
+
+                const win = hasActiveFilter
+                  ? {
+                      start: 0,
+                      end: Math.min(
+                        mod.lessons.length,
+                        sidebarFilterLimits[mod.id] ?? SIDEBAR_WINDOW_SIZE
+                      ),
+                    }
+                  : sidebarWindows[mod.id] ?? {
+                      start: 0,
+                      end: Math.min(mod.lessons.length, SIDEBAR_WINDOW_SIZE),
+                    };
+                const safeStart = Math.max(0, Math.min(win.start, mod.lessons.length));
+                const safeEnd = Math.max(safeStart, Math.min(win.end, mod.lessons.length));
+                const visibleSidebarLessons = shouldBuildSidebar
+                  ? mod.lessons.slice(safeStart, safeEnd)
+                  : [];
+                const hiddenBefore = safeStart;
+                const hiddenAfter = mod.lessons.length - safeEnd;
+
+                const sidebarBody = shouldBuildSidebar ? (
+                  <div className="divide-y divide-white/[0.05]">
+                    {hiddenBefore > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSidebarWindows((prev) => ({
+                            ...prev,
+                            [mod.id]: {
+                              start: Math.max(0, safeStart - SIDEBAR_WINDOW_SIZE),
+                              end: safeEnd,
+                            },
+                          }))
+                        }
+                        className="font-mono-num w-full bg-white/[0.02] px-4 py-2.5 text-center text-[11px] text-[var(--p-accent)] transition hover:bg-white/[0.05] cursor-pointer"
+                      >
+                        Mostrar {Math.min(SIDEBAR_WINDOW_SIZE, hiddenBefore)} aulas anteriores ({hiddenBefore} acima)
+                      </button>
+                    )}
+
+                    {visibleSidebarLessons.map((lesson) => {
+                      const isActive = lesson.id === activeLessonId;
+                      return (
+                        <SidebarLessonRow
+                          key={lesson.id}
+                          lesson={lesson}
+                          isActive={isActive}
+                          itemRef={isActive ? activeLessonItemRef : null}
+                          onSelect={handleSelectSidebarLesson}
+                        />
+                      );
+                    })}
+
+                    {hiddenAfter > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hasActiveFilter) {
+                            setSidebarFilterLimits((prev) => ({
+                              ...prev,
+                              [mod.id]: (prev[mod.id] ?? SIDEBAR_WINDOW_SIZE) + SIDEBAR_WINDOW_SIZE,
+                            }));
+                          } else {
+                            setSidebarWindows((prev) => ({
+                              ...prev,
+                              [mod.id]: {
+                                start: safeStart,
+                                end: Math.min(mod.lessons.length, safeEnd + SIDEBAR_WINDOW_SIZE),
+                              },
+                            }));
+                          }
+                        }}
+                        className="font-mono-num w-full bg-white/[0.02] px-4 py-2.5 text-center text-[11px] text-[var(--p-accent)] transition hover:bg-white/[0.05] cursor-pointer"
+                      >
+                        Carregar mais {Math.min(SIDEBAR_WINDOW_SIZE, hiddenAfter)} aulas ({hiddenAfter} restantes)
+                      </button>
+                    )}
+                  </div>
+                ) : null;
+
                 return (
-                  <div key={mod.id} className="t-acc" data-open={isOpen ? "true" : "false"}>
+                  <div key={mod.id} className={useSmoothCssAcc ? "t-acc" : ""} data-open={isOpen ? "true" : "false"}>
                     <button
                       type="button"
                       aria-expanded={isOpen}
@@ -1131,69 +1533,25 @@ export default function CoursePlayerPage() {
                           {mod.completed_lessons}/{mod.total_lessons} aulas
                         </p>
                       </div>
-                      <span className="t-acc-chevron shrink-0 text-[var(--p-muted)]" aria-hidden="true">
+                      <span
+                        className={`shrink-0 text-[var(--p-muted)] transition-transform duration-200 ${
+                          isOpen ? "rotate-0" : "-rotate-90"
+                        }`}
+                        aria-hidden="true"
+                      >
                         <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
                           <path d="M4 6.5L8 10.5L12 6.5" />
                         </svg>
                       </span>
                     </button>
 
-                    <div className="t-acc-panel">
-                      <div className="t-acc-panel-inner divide-y divide-white/[0.05]">
-                        {mod.lessons.map((lesson) => {
-                          const isActive = lesson.id === activeLessonId;
-                          return (
-                            <button
-                              key={lesson.id}
-                              ref={isActive ? activeLessonItemRef : null}
-                              onClick={() => {
-                                setInitialTimeSeconds(null);
-                                setAutoStartVideo(true);
-                                setActiveLessonId(lesson.id);
-                              }}
-                              className={`flex w-full items-start gap-3 px-4 py-3 text-left transition ${
-                                isActive
-                                  ? "bg-[var(--p-accent)]/12 text-white"
-                                  : "text-white/80 hover:bg-white/[0.03]"
-                              }`}
-                            >
-                              <span
-                                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                                  lesson.progress.is_completed
-                                    ? "border-[var(--p-accent)] bg-[var(--p-accent)] text-[var(--p-accent-ink)]"
-                                    : isActive
-                                    ? "border-[var(--p-accent)]"
-                                    : "border-white/25"
-                                }`}
-                              >
-                                {lesson.progress.is_completed && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <p className="line-clamp-2 text-xs font-medium leading-snug">
-                                  {lesson.lesson_code && (
-                                    <span className="font-mono-num mr-1.5 text-[var(--p-accent)]">
-                                      {lesson.lesson_code}
-                                    </span>
-                                  )}
-                                  {lesson.title}
-                                </p>
-                                <div className="font-mono-num mt-1 flex items-center gap-2 text-[10px] text-[var(--p-muted)]">
-                                  {lesson.duration_seconds > 0 && (
-                                    <span>{formatDuration(lesson.duration_seconds)}</span>
-                                  )}
-                                  {lesson.is_cached_offline && (
-                                    <span className="inline-flex items-center gap-0.5 text-[var(--p-accent)]">
-                                      <HardDrive className="h-2.5 w-2.5" />
-                                      Offline
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
+                    {useSmoothCssAcc ? (
+                      <div className="t-acc-panel">
+                        <div className="t-acc-panel-inner">{sidebarBody}</div>
                       </div>
-                    </div>
+                    ) : (
+                      isOpen && sidebarBody
+                    )}
                   </div>
                 );
               })}

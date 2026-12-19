@@ -1,9 +1,8 @@
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.auth import (
     SESSION_COOKIE_NAME,
@@ -322,38 +321,54 @@ async def get_user_courses_progress(
     if not target_user:
         raise HTTPException(status_code=404, detail="Usuário não encontrado")
 
-    courses = (
+    rows = (
         await db.execute(
-            select(Course)
-            .options(selectinload(Course.lessons))
+            select(
+                Course.id.label("course_id"),
+                Course.title.label("title"),
+                func.count(Lesson.id).label("total_lessons"),
+                func.coalesce(
+                    func.sum(case((LessonProgress.is_completed == True, 1), else_=0)),  # noqa: E712
+                    0,
+                ).label("completed_lessons"),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (
+                                or_(
+                                    LessonProgress.is_completed == True,  # noqa: E712
+                                    LessonProgress.position_seconds > 0,
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    0,
+                ).label("started_lessons"),
+                func.max(
+                    func.coalesce(LessonProgress.last_watched_at, LessonProgress.completed_at)
+                ).label("last_watched_at"),
+            )
+            .select_from(Course)
+            .join(Lesson, and_(Lesson.course_id == Course.id, Lesson.is_hidden == False))  # noqa: E712
+            .outerjoin(
+                LessonProgress,
+                and_(
+                    LessonProgress.lesson_id == Lesson.id,
+                    LessonProgress.user_id == user_id,
+                ),
+            )
             .where(Course.is_archived == False)  # noqa: E712
-            .order_by(Course.created_at.desc())
+            .group_by(Course.id, Course.title)
         )
-    ).scalars().all()
-
-    prog_rows = (
-        await db.execute(select(LessonProgress).where(LessonProgress.user_id == user_id))
-    ).scalars().all()
-    prog_map = {p.lesson_id: p for p in prog_rows}
+    ).all()
 
     items: list[UserCourseProgressOut] = []
-    for c in courses:
-        visible = [l for l in c.lessons if not l.is_hidden]
-        total = len(visible)
-        completed = 0
-        any_started = False
-        last_watched: datetime | None = None
-
-        for l in visible:
-            p = prog_map.get(l.id)
-            if p:
-                if p.is_completed:
-                    completed += 1
-                if p.position_seconds > 0 or p.is_completed:
-                    any_started = True
-                ts = p.last_watched_at or p.completed_at
-                if ts and (last_watched is None or ts > last_watched):
-                    last_watched = ts
+    for row in rows:
+        total = int(row.total_lessons or 0)
+        completed = int(row.completed_lessons or 0)
+        any_started = int(row.started_lessons or 0) > 0
 
         pct = round((completed / total) * 100, 1) if total > 0 else 0.0
         if total > 0 and completed == total:
@@ -365,13 +380,13 @@ async def get_user_courses_progress(
 
         items.append(
             UserCourseProgressOut(
-                course_id=c.id,
-                title=c.title,
+                course_id=row.course_id,
+                title=row.title,
                 status=c_status,
                 completed_lessons=completed,
                 total_lessons=total,
                 progress_percent=pct,
-                last_watched_at=last_watched,
+                last_watched_at=row.last_watched_at,
             )
         )
 

@@ -9,29 +9,36 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy import delete, select
+from fastapi.responses import JSONResponse
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.auth import get_current_user, require_admin, user_can_access_course
 from app.config import settings
 from app.database import AsyncSessionLocal, get_db
-from app.models import Course, Flashcard, Lesson, LessonProgress, Module, Tag, User, UserCoursePriority
+from app.models import (
+    Course,
+    Flashcard,
+    Lesson,
+    LessonAttachment,
+    LessonProgress,
+    Module,
+    Tag,
+    User,
+    UserCoursePriority,
+)
 from app.schemas import (
-    AttachmentOut,
     ContinueWatchingItem,
     CourseCoverUrlRequest,
-    CourseDetailOut,
     CoursePriorityRequest,
     CourseSummaryOut,
     CourseUpdateRequest,
     ImportJobStartResponse,
     ImportResultResponse,
-    LessonOut,
     ModuleCreateRequest,
     ModuleOut,
     ModuleUpdateRequest,
-    ProgressOut,
     SearchResultOut,
     TagCreate,
     TagOut,
@@ -54,35 +61,135 @@ def _cover_url(path: Optional[str]) -> Optional[str]:
     return f"/api/media/thumbs/{path}"
 
 
-def _build_course_summary(
-    course: Course,
-    progress_map: dict[str, LessonProgress],
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() if dt else None
+
+
+async def _load_courses_stats_map(
+    db: AsyncSession,
+    course_ids: list[str],
+    user_id: str,
     include_hidden: bool = False,
+) -> dict[str, dict]:
+    """Compute per-course lesson/progress aggregates directly in SQL without hydrating Lesson ORM rows."""
+    if not course_ids:
+        return {}
+
+    remaining_expr = case(
+        (LessonProgress.is_completed == True, 0),  # noqa: E712
+        else_=case(
+            (
+                Lesson.duration_seconds > func.coalesce(LessonProgress.position_seconds, 0),
+                Lesson.duration_seconds - func.coalesce(LessonProgress.position_seconds, 0),
+            ),
+            else_=0,
+        ),
+    )
+
+    agg_stmt = (
+        select(
+            Lesson.course_id,
+            func.count(Lesson.id).label("total_lessons"),
+            func.coalesce(
+                func.sum(case((LessonProgress.is_completed == True, 1), else_=0)),  # noqa: E712
+                0,
+            ).label("completed_lessons"),
+            func.coalesce(func.sum(Lesson.duration_seconds), 0).label("total_duration"),
+            func.coalesce(func.sum(remaining_expr), 0).label("remaining_duration"),
+        )
+        .select_from(Lesson)
+        .outerjoin(
+            LessonProgress,
+            and_(
+                LessonProgress.lesson_id == Lesson.id,
+                LessonProgress.user_id == user_id,
+            ),
+        )
+        .where(Lesson.course_id.in_(course_ids))
+    )
+    if not include_hidden:
+        agg_stmt = agg_stmt.where(Lesson.is_hidden == False)  # noqa: E712
+    agg_stmt = agg_stmt.group_by(Lesson.course_id)
+
+    stats_map: dict[str, dict] = {}
+    for row in (await db.execute(agg_stmt)).all():
+        stats_map[row.course_id] = {
+            "total_lessons": int(row.total_lessons or 0),
+            "completed_lessons": int(row.completed_lessons or 0),
+            "total_duration": int(row.total_duration or 0),
+            "remaining_duration": int(row.remaining_duration or 0),
+            "last_watched": None,
+            "last_lesson_id": None,
+            "last_lesson_title": None,
+        }
+
+    ranked_subq = (
+        select(
+            Lesson.course_id.label("course_id"),
+            Lesson.id.label("lesson_id"),
+            Lesson.title.label("lesson_title"),
+            LessonProgress.last_watched_at.label("last_watched_at"),
+            func.row_number()
+            .over(
+                partition_by=Lesson.course_id,
+                order_by=LessonProgress.last_watched_at.desc(),
+            )
+            .label("rn"),
+        )
+        .select_from(LessonProgress)
+        .join(Lesson, LessonProgress.lesson_id == Lesson.id)
+        .where(
+            LessonProgress.user_id == user_id,
+            LessonProgress.last_watched_at.is_not(None),
+            Lesson.course_id.in_(course_ids),
+        )
+    )
+    if not include_hidden:
+        ranked_subq = ranked_subq.where(Lesson.is_hidden == False)  # noqa: E712
+    ranked_subq = ranked_subq.subquery()
+
+    last_rows = (
+        await db.execute(
+            select(
+                ranked_subq.c.course_id,
+                ranked_subq.c.lesson_id,
+                ranked_subq.c.lesson_title,
+                ranked_subq.c.last_watched_at,
+            ).where(ranked_subq.c.rn == 1)
+        )
+    ).all()
+    for row in last_rows:
+        entry = stats_map.setdefault(
+            row.course_id,
+            {
+                "total_lessons": 0,
+                "completed_lessons": 0,
+                "total_duration": 0,
+                "remaining_duration": 0,
+                "last_watched": None,
+                "last_lesson_id": None,
+                "last_lesson_title": None,
+            },
+        )
+        entry["last_watched"] = row.last_watched_at
+        entry["last_lesson_id"] = row.lesson_id
+        entry["last_lesson_title"] = row.lesson_title
+
+    return stats_map
+
+
+def _build_course_summary_from_stats(
+    course: Course,
+    stats: Optional[dict],
     priority: Optional[str] = None,
 ) -> CourseSummaryOut:
-    visible_lessons = [l for l in course.lessons if include_hidden or not l.is_hidden]
-    total_lessons = len(visible_lessons)
-    completed_lessons = 0
-    total_duration = 0
-    remaining_duration = 0
-    last_watched = None
-    last_lesson_id = None
-    last_lesson_title = None
-
-    for lesson in visible_lessons:
-        total_duration += lesson.duration_seconds
-        prog = progress_map.get(lesson.id)
-        if prog and prog.is_completed:
-            completed_lessons += 1
-        else:
-            watched_pos = prog.position_seconds if prog else 0
-            remaining_duration += max(0, lesson.duration_seconds - watched_pos)
-
-        if prog and prog.last_watched_at:
-            if last_watched is None or prog.last_watched_at > last_watched:
-                last_watched = prog.last_watched_at
-                last_lesson_id = lesson.id
-                last_lesson_title = lesson.title
+    total_lessons = stats["total_lessons"] if stats else 0
+    completed_lessons = stats["completed_lessons"] if stats else 0
+    total_duration = stats["total_duration"] if stats else 0
+    remaining_duration = stats["remaining_duration"] if stats else 0
+    last_watched = stats["last_watched"] if stats else None
+    last_lesson_id = stats["last_lesson_id"] if stats else None
+    last_lesson_title = stats["last_lesson_title"] if stats else None
 
     pct = round((completed_lessons / total_lessons) * 100, 1) if total_lessons > 0 else 0.0
     if total_lessons > 0 and completed_lessons == total_lessons:
@@ -116,11 +223,6 @@ def _build_course_summary(
         last_lesson_title=last_lesson_title,
         last_watched_at=last_watched,
     )
-
-
-async def _load_user_progress_map(db: AsyncSession, user_id: str) -> dict[str, LessonProgress]:
-    res = await db.execute(select(LessonProgress).where(LessonProgress.user_id == user_id))
-    return {p.lesson_id: p for p in res.scalars().all()}
 
 
 async def _load_user_priority_map(db: AsyncSession, user_id: str) -> dict[str, str]:
@@ -176,11 +278,18 @@ async def weekly_study_stats(
     db: AsyncSession = Depends(get_db),
 ):
     res = await db.execute(
-        select(LessonProgress)
-        .options(selectinload(LessonProgress.lesson))
+        select(
+            LessonProgress.last_watched_at,
+            LessonProgress.completed_at,
+            LessonProgress.is_completed,
+            LessonProgress.position_seconds,
+            Lesson.duration_seconds,
+        )
+        .select_from(LessonProgress)
+        .outerjoin(Lesson, LessonProgress.lesson_id == Lesson.id)
         .where(LessonProgress.user_id == current_user.id)
     )
-    entries = res.scalars().all()
+    entries = res.all()
 
     now = datetime.now(timezone.utc)
     week_ago = now - timedelta(days=7)
@@ -199,8 +308,8 @@ async def weekly_study_stats(
             active_dates.add(d)
             day_counts[d] = day_counts.get(d, 0) + 1
             if watched_dt >= week_ago:
-                if prog.is_completed and prog.lesson:
-                    seconds_studied_week += prog.lesson.duration_seconds or prog.position_seconds
+                if prog.is_completed and prog.duration_seconds:
+                    seconds_studied_week += prog.duration_seconds or prog.position_seconds
                 else:
                     seconds_studied_week += prog.position_seconds
 
@@ -320,47 +429,80 @@ async def search_catalog(
     db: AsyncSession = Depends(get_db),
 ):
     term = q.strip().lower()
-    progress_map = await _load_user_progress_map(db, current_user.id)
 
     res = await db.execute(
         select(Course)
         .options(
-            selectinload(Course.lessons),
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
         )
         .where(Course.is_archived == False)  # noqa: E712
     )
     all_courses = [c for c in res.scalars().all() if user_can_access_course(c, current_user)]
+    accessible_ids = [c.id for c in all_courses]
+    course_title_by_id = {c.id: c.title for c in all_courses}
 
-    matched_courses: list[CourseSummaryOut] = []
+    matched_course_objs = [
+        c
+        for c in all_courses
+        if term in c.title.lower() or (c.description and term in c.description.lower())
+    ]
+    matched_stats = await _load_courses_stats_map(
+        db, [c.id for c in matched_course_objs], current_user.id
+    )
+    matched_courses = [
+        _build_course_summary_from_stats(c, matched_stats.get(c.id))
+        for c in matched_course_objs
+    ]
+
     matched_lessons: list[dict] = []
-
-    for course in all_courses:
-        if term in course.title.lower() or (course.description and term in course.description.lower()):
-            matched_courses.append(_build_course_summary(course, progress_map))
-
-        for lesson in course.lessons:
-            if lesson.is_hidden:
-                continue
-            haystack = " ".join(
-                filter(None, [lesson.lesson_code, lesson.title, lesson.description_caption])
-            ).lower()
-            if term in haystack:
-                prog = progress_map.get(lesson.id)
-                matched_lessons.append(
-                    {
-                        "lesson_id": lesson.id,
-                        "course_id": course.id,
-                        "course_title": course.title,
-                        "lesson_code": lesson.lesson_code,
-                        "title": lesson.title,
-                        "duration_seconds": lesson.duration_seconds,
-                        "is_completed": bool(prog and prog.is_completed),
-                    }
+    if accessible_ids:
+        pattern = f"%{term}%"
+        lesson_rows = (
+            await db.execute(
+                select(
+                    Lesson.id,
+                    Lesson.course_id,
+                    Lesson.lesson_code,
+                    Lesson.title,
+                    Lesson.duration_seconds,
+                    LessonProgress.is_completed,
                 )
+                .select_from(Lesson)
+                .outerjoin(
+                    LessonProgress,
+                    and_(
+                        LessonProgress.lesson_id == Lesson.id,
+                        LessonProgress.user_id == current_user.id,
+                    ),
+                )
+                .where(
+                    Lesson.course_id.in_(accessible_ids),
+                    Lesson.is_hidden == False,  # noqa: E712
+                    or_(
+                        Lesson.title.ilike(pattern),
+                        Lesson.lesson_code.ilike(pattern),
+                        Lesson.description_caption.ilike(pattern),
+                    ),
+                )
+                .order_by(Lesson.sort_order.asc())
+                .limit(40)
+            )
+        ).all()
+        for row in lesson_rows:
+            matched_lessons.append(
+                {
+                    "lesson_id": row.id,
+                    "course_id": row.course_id,
+                    "course_title": course_title_by_id.get(row.course_id, ""),
+                    "lesson_code": row.lesson_code,
+                    "title": row.title,
+                    "duration_seconds": row.duration_seconds,
+                    "is_completed": bool(row.is_completed),
+                }
+            )
 
-    return SearchResultOut(courses=matched_courses, lessons=matched_lessons[:40])
+    return SearchResultOut(courses=matched_courses, lessons=matched_lessons)
 
 
 @router.post("/import-youtube/start", response_model=ImportJobStartResponse)
@@ -501,7 +643,6 @@ async def list_courses(
     stmt = (
         select(Course)
         .options(
-            selectinload(Course.lessons),
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
         )
@@ -511,11 +652,13 @@ async def list_courses(
         stmt = stmt.where(Course.is_archived == False)  # noqa: E712
     res = await db.execute(stmt)
     courses = [c for c in res.scalars().all() if user_can_access_course(c, current_user)]
-    progress_map = await _load_user_progress_map(db, current_user.id)
+    stats_map = await _load_courses_stats_map(db, [c.id for c in courses], current_user.id)
     priority_map = await _load_user_priority_map(db, current_user.id)
 
     summaries = [
-        _build_course_summary(c, progress_map, priority=priority_map.get(c.id))
+        _build_course_summary_from_stats(
+            c, stats_map.get(c.id), priority=priority_map.get(c.id)
+        )
         for c in courses
     ]
     if status_filter in {"not_started", "in_progress", "completed"}:
@@ -570,7 +713,7 @@ async def set_course_priority(
     return {"course_id": course_id, "priority": body.priority}
 
 
-@router.get("/{course_id}", response_model=CourseDetailOut)
+@router.get("/{course_id}")
 async def get_course_detail(
     course_id: str,
     include_hidden: bool = Query(default=False),
@@ -585,10 +728,7 @@ async def get_course_detail(
         .options(
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
-            selectinload(Course.modules)
-            .selectinload(Module.lessons)
-            .selectinload(Lesson.attachments),
-            selectinload(Course.lessons).selectinload(Lesson.attachments),
+            selectinload(Course.modules),
         )
         .where(Course.id == course_id)
     )
@@ -596,65 +736,187 @@ async def get_course_detail(
     if not course or not user_can_access_course(course, current_user):
         raise HTTPException(status_code=404, detail="Curso não encontrado")
 
-    progress_map = await _load_user_progress_map(db, current_user.id)
-    summary = _build_course_summary(course, progress_map, include_hidden=include_hidden)
+    lesson_stmt = (
+        select(
+            Lesson.id,
+            Lesson.course_id,
+            Lesson.module_id,
+            Lesson.telegram_message_id,
+            Lesson.youtube_video_id,
+            Lesson.lesson_code,
+            Lesson.title,
+            Lesson.description_caption,
+            Lesson.duration_seconds,
+            Lesson.file_size_bytes,
+            Lesson.mime_type,
+            Lesson.file_name,
+            Lesson.thumbnail_path,
+            Lesson.sort_order,
+            Lesson.is_hidden,
+            Lesson.is_cached_offline,
+            LessonProgress.position_seconds,
+            LessonProgress.is_completed,
+            LessonProgress.last_watched_at,
+        )
+        .select_from(Lesson)
+        .outerjoin(
+            LessonProgress,
+            and_(
+                LessonProgress.lesson_id == Lesson.id,
+                LessonProgress.user_id == current_user.id,
+            ),
+        )
+        .where(Lesson.course_id == course_id)
+        .order_by(Lesson.sort_order.asc())
+    )
+    if not include_hidden:
+        lesson_stmt = lesson_stmt.where(Lesson.is_hidden == False)  # noqa: E712
+    lesson_rows = (await db.execute(lesson_stmt)).all()
 
-    modules_out: list[ModuleOut] = []
-    for mod in sorted(course.modules, key=lambda m: m.sort_order):
-        mod_lessons = [
-            l for l in sorted(mod.lessons, key=lambda x: x.sort_order) if include_hidden or not l.is_hidden
-        ]
-        lessons_out: list[LessonOut] = []
-        mod_completed = 0
-        mod_duration = 0
+    att_stmt = (
+        select(
+            LessonAttachment.id,
+            LessonAttachment.lesson_id,
+            LessonAttachment.title,
+            LessonAttachment.file_name,
+            LessonAttachment.mime_type,
+            LessonAttachment.file_size_bytes,
+            LessonAttachment.external_url,
+        )
+        .select_from(LessonAttachment)
+        .join(Lesson, LessonAttachment.lesson_id == Lesson.id)
+        .where(Lesson.course_id == course_id)
+    )
+    if not include_hidden:
+        att_stmt = att_stmt.where(Lesson.is_hidden == False)  # noqa: E712
 
-        for l in mod_lessons:
-            prog = progress_map.get(l.id)
-            if prog and prog.is_completed:
-                mod_completed += 1
-            mod_duration += l.duration_seconds
-            lessons_out.append(
-                LessonOut(
-                    id=l.id,
-                    course_id=l.course_id,
-                    module_id=l.module_id,
-                    telegram_message_id=l.telegram_message_id,
-                    youtube_video_id=l.youtube_video_id,
-                    lesson_code=l.lesson_code,
-                    title=l.title,
-                    description_caption=l.description_caption,
-                    duration_seconds=l.duration_seconds,
-                    file_size_bytes=l.file_size_bytes,
-                    mime_type=l.mime_type,
-                    file_name=l.file_name,
-                    thumbnail_url=_cover_url(l.thumbnail_path),
-                    sort_order=l.sort_order,
-                    is_hidden=l.is_hidden,
-                    is_cached_offline=l.is_cached_offline,
-                    is_browser_playable=True if l.youtube_video_id else is_browser_playable(l.mime_type, l.file_name),
-                    attachments=[AttachmentOut.model_validate(a) for a in l.attachments],
-                    progress=ProgressOut(
-                        position_seconds=prog.position_seconds if prog else 0,
-                        is_completed=prog.is_completed if prog else False,
-                        last_watched_at=prog.last_watched_at if prog else None,
-                    ),
-                )
-            )
-
-        modules_out.append(
-            ModuleOut(
-                id=mod.id,
-                course_id=mod.course_id,
-                title=mod.title,
-                sort_order=mod.sort_order,
-                total_lessons=len(lessons_out),
-                completed_lessons=mod_completed,
-                total_duration_seconds=mod_duration,
-                lessons=lessons_out,
-            )
+    attachments_by_lesson: dict[str, list[dict]] = {}
+    for att in (await db.execute(att_stmt)).all():
+        attachments_by_lesson.setdefault(att.lesson_id, []).append(
+            {
+                "id": att.id,
+                "title": att.title,
+                "file_name": att.file_name,
+                "mime_type": att.mime_type,
+                "file_size_bytes": att.file_size_bytes,
+                "external_url": att.external_url,
+            }
         )
 
-    return CourseDetailOut(**summary.model_dump(), modules=modules_out)
+    total_lessons = len(lesson_rows)
+    completed_lessons = 0
+    total_duration = 0
+    remaining_duration = 0
+    last_watched: Optional[datetime] = None
+    last_lesson_id: Optional[str] = None
+    last_lesson_title: Optional[str] = None
+
+    lessons_by_module: dict[str, list[dict]] = {}
+    mod_completed_map: dict[str, int] = {}
+    mod_duration_map: dict[str, int] = {}
+
+    for row in lesson_rows:
+        dur = row.duration_seconds or 0
+        pos = row.position_seconds or 0
+        is_comp = bool(row.is_completed)
+        total_duration += dur
+        if is_comp:
+            completed_lessons += 1
+        else:
+            if dur > pos:
+                remaining_duration += dur - pos
+
+        watched_at = row.last_watched_at
+        if watched_at is not None and (last_watched is None or watched_at > last_watched):
+            last_watched = watched_at
+            last_lesson_id = row.id
+            last_lesson_title = row.title
+
+        mid = row.module_id
+        if mid is not None:
+            if is_comp:
+                mod_completed_map[mid] = mod_completed_map.get(mid, 0) + 1
+            mod_duration_map[mid] = mod_duration_map.get(mid, 0) + dur
+            lessons_by_module.setdefault(mid, []).append(
+                {
+                    "id": row.id,
+                    "course_id": row.course_id,
+                    "module_id": mid,
+                    "telegram_message_id": row.telegram_message_id,
+                    "youtube_video_id": row.youtube_video_id,
+                    "lesson_code": row.lesson_code,
+                    "title": row.title,
+                    "description_caption": row.description_caption,
+                    "duration_seconds": dur,
+                    "file_size_bytes": row.file_size_bytes,
+                    "mime_type": row.mime_type,
+                    "file_name": row.file_name,
+                    "thumbnail_url": _cover_url(row.thumbnail_path),
+                    "sort_order": row.sort_order,
+                    "is_hidden": bool(row.is_hidden),
+                    "is_cached_offline": bool(row.is_cached_offline),
+                    "is_browser_playable": True
+                    if row.youtube_video_id
+                    else is_browser_playable(row.mime_type, row.file_name),
+                    "attachments": attachments_by_lesson.get(row.id, []),
+                    "progress": {
+                        "position_seconds": pos,
+                        "is_completed": is_comp,
+                        "last_watched_at": _iso(watched_at),
+                    },
+                }
+            )
+
+    pct = round((completed_lessons / total_lessons) * 100, 1) if total_lessons > 0 else 0.0
+    if total_lessons > 0 and completed_lessons == total_lessons:
+        course_status = "completed"
+    elif completed_lessons > 0 or last_watched is not None:
+        course_status = "in_progress"
+    else:
+        course_status = "not_started"
+
+    modules_out = []
+    for mod in sorted(course.modules, key=lambda m: m.sort_order):
+        mod_lessons = lessons_by_module.get(mod.id, [])
+        modules_out.append(
+            {
+                "id": mod.id,
+                "course_id": mod.course_id,
+                "title": mod.title,
+                "sort_order": mod.sort_order,
+                "total_lessons": len(mod_lessons),
+                "completed_lessons": mod_completed_map.get(mod.id, 0),
+                "total_duration_seconds": mod_duration_map.get(mod.id, 0),
+                "lessons": mod_lessons,
+            }
+        )
+
+    payload = {
+        "id": course.id,
+        "source_type": course.source_type or "telegram",
+        "telegram_chat_id": course.telegram_chat_id,
+        "youtube_playlist_id": course.youtube_playlist_id,
+        "title": course.title,
+        "description": course.description,
+        "cover_url": _cover_url(course.cover_path),
+        "last_synced_at": _iso(course.last_synced_at),
+        "is_archived": bool(course.is_archived),
+        "is_restricted": bool(course.is_restricted),
+        "allowed_user_ids": [u.id for u in (course.allowed_users or [])],
+        "tags": [{"id": t.id, "name": t.name, "color": t.color} for t in course.tags],
+        "total_lessons": total_lessons,
+        "completed_lessons": completed_lessons,
+        "progress_percent": pct,
+        "total_duration_seconds": total_duration,
+        "remaining_duration_seconds": remaining_duration,
+        "status": course_status,
+        "priority": None,
+        "last_lesson_id": last_lesson_id,
+        "last_lesson_title": last_lesson_title,
+        "last_watched_at": _iso(last_watched),
+        "modules": modules_out,
+    }
+    return JSONResponse(content=payload)
 
 
 @router.patch("/{course_id}", response_model=CourseSummaryOut)
@@ -667,7 +929,6 @@ async def update_course(
     res = await db.execute(
         select(Course)
         .options(
-            selectinload(Course.lessons),
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
         )
@@ -697,8 +958,8 @@ async def update_course(
 
     await db.commit()
     await db.refresh(course)
-    progress_map = await _load_user_progress_map(db, current_user.id)
-    return _build_course_summary(course, progress_map)
+    stats_map = await _load_courses_stats_map(db, [course.id], current_user.id)
+    return _build_course_summary_from_stats(course, stats_map.get(course.id))
 
 
 ALLOWED_COVER_MIMES = {
@@ -718,7 +979,6 @@ async def upload_course_cover(
     res = await db.execute(
         select(Course)
         .options(
-            selectinload(Course.lessons),
             selectinload(Course.tags),
             selectinload(Course.allowed_users),
         )
@@ -756,8 +1016,8 @@ async def upload_course_cover(
     course.cover_path = filename
     await db.commit()
     await db.refresh(course)
-    progress_map = await _load_user_progress_map(db, current_user.id)
-    return _build_course_summary(course, progress_map)
+    stats_map = await _load_courses_stats_map(db, [course.id], current_user.id)
+    return _build_course_summary_from_stats(course, stats_map.get(course.id))
 
 
 def _validate_public_http_url(raw_url: str) -> str:
@@ -806,7 +1066,6 @@ async def upload_course_cover_from_url(
         await db.execute(
             select(Course)
             .options(
-                selectinload(Course.lessons),
                 selectinload(Course.tags),
                 selectinload(Course.allowed_users),
             )
@@ -876,8 +1135,8 @@ async def upload_course_cover_from_url(
     course.cover_path = filename
     await db.commit()
     await db.refresh(course)
-    progress_map = await _load_user_progress_map(db, current_user.id)
-    return _build_course_summary(course, progress_map)
+    stats_map = await _load_courses_stats_map(db, [course.id], current_user.id)
+    return _build_course_summary_from_stats(course, stats_map.get(course.id))
 
 
 @router.delete("/{course_id}/progress", status_code=status.HTTP_204_NO_CONTENT)
@@ -886,17 +1145,13 @@ async def reset_course_progress(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    lesson_ids = (
-        await db.execute(select(Lesson.id).where(Lesson.course_id == course_id))
-    ).scalars().all()
-    if lesson_ids:
-        await db.execute(
-            delete(LessonProgress).where(
-                LessonProgress.user_id == current_user.id,
-                LessonProgress.lesson_id.in_(lesson_ids),
-            )
+    await db.execute(
+        delete(LessonProgress).where(
+            LessonProgress.user_id == current_user.id,
+            LessonProgress.lesson_id.in_(select(Lesson.id).where(Lesson.course_id == course_id)),
         )
-        await db.commit()
+    )
+    await db.commit()
 
 
 @router.delete("/{course_id}", status_code=status.HTTP_204_NO_CONTENT)
