@@ -2,8 +2,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, Clock, Download, FileText, Layers, Pencil, Search, Trash2, X } from "lucide-react";
-import { apiFetch, CourseSummary } from "@/lib/api";
+import {
+  ArrowUpRight,
+  Check,
+  Clock,
+  Download,
+  FileText,
+  Layers,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
+import { apiFetch, CourseDetail, CourseSummary } from "@/lib/api";
 import { AnimatedModal } from "@/components/AnimatedModal";
 import { useAuth } from "@/components/AuthProvider";
 import { MarkdownText, toggleMarkdownTaskLine } from "@/components/MarkdownText";
@@ -51,6 +64,44 @@ export default function NotesPage() {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editNoteContent, setEditNoteContent] = useState("");
   const [savingNoteEdit, setSavingNoteEdit] = useState(false);
+
+  // Create note modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [newNoteCourseId, setNewNoteCourseId] = useState("");
+  const [newNoteLessonId, setNewNoteLessonId] = useState("");
+  const [newNoteContent, setNewNoteContent] = useState("");
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [selectedCourseDetail, setSelectedCourseDetail] = useState<CourseDetail | null>(null);
+  const [loadingCourseLessons, setLoadingCourseLessons] = useState(false);
+  const [createNoteError, setCreateNoteError] = useState<string | null>(null);
+  const courseDetailCacheRef = useRef<Record<string, CourseDetail>>({});
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setCardToast(message);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setCardToast(null), 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const openCreateNoteModal = useCallback(() => {
+    if (courses.length === 0) return;
+    const preferredCourseId =
+      courseFilter && courses.some((c) => c.id === courseFilter)
+        ? courseFilter
+        : newNoteCourseId && courses.some((c) => c.id === newNoteCourseId)
+          ? newNoteCourseId
+          : courses[0].id;
+    setNewNoteCourseId(preferredCourseId);
+    setNewNoteContent("");
+    setCreateNoteError(null);
+    setShowCreateModal(true);
+  }, [courses, courseFilter, newNoteCourseId]);
 
   const loadNotes = useCallback(async (cId: string, q: string, silent = false) => {
     const seq = ++requestSeqRef.current;
@@ -111,6 +162,110 @@ export default function NotesPage() {
     loadNotes(courseFilter, query, isDefaultSilentRefresh);
   }, [user, courseFilter, query, loadNotes]);
 
+  useEffect(() => {
+    if (!showCreateModal || !newNoteCourseId) return;
+
+    const applyDetail = (detail: CourseDetail) => {
+      setSelectedCourseDetail(detail);
+      const visibleLessons = detail.modules.flatMap((m) => m.lessons);
+      if (visibleLessons.length === 0) {
+        setNewNoteLessonId("");
+        return;
+      }
+      const lastExists = detail.last_lesson_id
+        ? visibleLessons.some((l) => l.id === detail.last_lesson_id)
+        : false;
+      setNewNoteLessonId(
+        lastExists && detail.last_lesson_id ? detail.last_lesson_id : visibleLessons[0].id
+      );
+    };
+
+    const cachedDetail = courseDetailCacheRef.current[newNoteCourseId];
+    if (cachedDetail) {
+      setLoadingCourseLessons(false);
+      setCreateNoteError(null);
+      applyDetail(cachedDetail);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingCourseLessons(true);
+    setSelectedCourseDetail(null);
+    setNewNoteLessonId("");
+    setCreateNoteError(null);
+
+    apiFetch<CourseDetail>(`/api/courses/${newNoteCourseId}`)
+      .then((detail) => {
+        if (cancelled) return;
+        courseDetailCacheRef.current[newNoteCourseId] = detail;
+        applyDetail(detail);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCreateNoteError("Não foi possível carregar as aulas deste curso.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCourseLessons(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreateModal, newNoteCourseId]);
+
+  // Keyboard shortcut: N = open "Nova anotação"
+  useEffect(() => {
+    if (showCreateModal || convertingNote || editingNoteId !== null) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && e.key.toLowerCase() === "n") {
+        if (courses.length > 0) {
+          e.preventDefault();
+          openCreateNoteModal();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCreateModal, convertingNote, editingNoteId, courses.length, openCreateNoteModal]);
+
+  async function handleCreateNote(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!newNoteLessonId || !newNoteContent.trim() || creatingNote) return;
+    setCreatingNote(true);
+    setCreateNoteError(null);
+    try {
+      await apiFetch(`/api/lessons/${newNoteLessonId}/notes`, {
+        method: "POST",
+        body: JSON.stringify({
+          timestamp_seconds: 0,
+          content: newNoteContent.trim(),
+        }),
+      });
+      setShowCreateModal(false);
+      await loadNotes(courseFilter, query, true);
+      showToast(
+        courseFilter && courseFilter !== newNoteCourseId
+          ? "Anotação criada! Limpe o filtro de curso para visualizá-la."
+          : "Anotação criada!"
+      );
+    } catch (err) {
+      setCreateNoteError(err instanceof Error ? err.message : "Erro ao criar anotação.");
+    } finally {
+      setCreatingNote(false);
+    }
+  }
+
   async function handleToggleTask(note: GlobalNoteItem, lineIndex: number) {
     const nextContent = toggleMarkdownTaskLine(note.content, lineIndex);
     if (nextContent === note.content) return;
@@ -140,8 +295,7 @@ export default function NotesPage() {
       setCardFront("");
       setCardBack("");
       window.dispatchEvent(new Event("trilha-flashcards-changed"));
-      setCardToast("Flashcard criado! Já aparece na aba Revisão.");
-      setTimeout(() => setCardToast(null), 2600);
+      showToast("Flashcard criado! Já aparece na aba Revisão.");
     } finally {
       setCreatingCard(false);
     }
@@ -204,10 +358,15 @@ export default function NotesPage() {
 
   if (loading || !user) return null;
 
+  const nonEmptyModules = (selectedCourseDetail?.modules ?? []).filter(
+    (m) => m.lessons.length > 0
+  );
+  const hasMultipleModules = nonEmptyModules.length > 1;
+
   return (
     <div className="mx-auto w-full max-w-[1360px] space-y-6 px-4 py-6 sm:space-y-8 sm:px-8 sm:py-10">
       <section className="flex flex-col gap-5 border-b border-[var(--p-border)] pb-6 sm:pb-8 lg:flex-row lg:items-end lg:justify-between">
-        <div className="space-y-1.5">
+        <div className="shrink-0 space-y-1.5">
           <p className="font-mono-num text-xs uppercase tracking-wider text-[var(--p-muted)]">
             {fetching ? "\u00A0" : `${notes.length} ${notes.length === 1 ? "anotação" : "anotações"}`}
           </p>
@@ -216,12 +375,12 @@ export default function NotesPage() {
           </h1>
         </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center lg:flex-nowrap">
           <select
             aria-label="Filtrar por curso"
             value={courseFilter}
             onChange={(e) => setCourseFilter(e.target.value)}
-            className="field-input w-full shrink-0 sm:w-56"
+            className="field-input w-full shrink-0 sm:w-52"
           >
             <option value="">Todos os cursos</option>
             {courses.map((c) => (
@@ -231,7 +390,7 @@ export default function NotesPage() {
             ))}
           </select>
 
-          <div className="relative w-full sm:w-72">
+          <div className="relative w-full sm:w-60 lg:w-64">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--p-muted)]" />
             <input
               type="search"
@@ -252,15 +411,31 @@ export default function NotesPage() {
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportMarkdown}
-            disabled={notes.length === 0}
-            className="btn-secondary shrink-0"
-          >
-            <Download className="h-4 w-4" />
-            Exportar .md
-          </button>
+          <div className="flex items-center gap-2.5 sm:contents">
+            <button
+              type="button"
+              onClick={handleExportMarkdown}
+              disabled={notes.length === 0}
+              className="btn-secondary flex-1 shrink-0 sm:flex-none"
+            >
+              <Download className="h-4 w-4" />
+              Exportar .md
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreateNoteModal}
+              disabled={courses.length === 0}
+              title="Criar nova anotação (N)"
+              className="btn-primary flex-1 shrink-0 sm:flex-none"
+            >
+              <Plus className="h-4 w-4" />
+              Nova anotação
+              <kbd className="font-mono-num hidden rounded border border-black/20 bg-black/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-black/75 sm:inline-block">
+                N
+              </kbd>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -289,12 +464,25 @@ export default function NotesPage() {
           </span>
           <h2 className="text-base font-medium text-white">Nenhuma anotação encontrada</h2>
           <p className="mt-1.5 max-w-md text-sm text-[var(--p-muted)]">
-            Enquanto assiste às aulas, use a aba <strong>Minhas anotações</strong> para salvar pontos
-            importantes com o minuto exato do vídeo.
+            Crie uma anotação rápida por aqui (atalho{" "}
+            <span className="font-mono-num text-white/85">N</span>) ou enquanto assiste às aulas
+            para salvar pontos importantes com o minuto exato do vídeo.
           </p>
-          <Link href="/" className="btn-primary mt-6">
-            Voltar ao catálogo
-          </Link>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            {courses.length > 0 && (
+              <button
+                type="button"
+                onClick={openCreateNoteModal}
+                className="btn-primary"
+              >
+                <Plus className="h-4 w-4" />
+                Nova anotação
+              </button>
+            )}
+            <Link href="/" className={courses.length > 0 ? "btn-secondary" : "btn-primary"}>
+              Voltar ao catálogo
+            </Link>
+          </div>
         </div>
       ) : (
         <div
@@ -434,6 +622,159 @@ export default function NotesPage() {
           })}
         </div>
       )}
+
+      <AnimatedModal
+        open={showCreateModal}
+        canClose={!creatingNote}
+        onClose={() => setShowCreateModal(false)}
+        ariaLabel="Nova anotação"
+      >
+        <form
+          onSubmit={handleCreateNote}
+          className="surface-card w-full max-w-md space-y-4 p-6 shadow-2xl"
+        >
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-[var(--p-accent)]" />
+              <h2 className="text-base font-medium text-white">Nova anotação</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(false)}
+              disabled={creatingNote}
+              aria-label="Fechar"
+              className="text-[var(--p-muted)] hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-white/80">Curso</label>
+              <select
+                required
+                value={newNoteCourseId}
+                onChange={(e) => setNewNoteCourseId(e.target.value)}
+                className="field-input"
+              >
+                {courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1.5 flex items-center justify-between text-xs font-medium text-white/80">
+                <span>Aula</span>
+                {loadingCourseLessons && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-normal text-[var(--p-muted)]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Carregando...
+                  </span>
+                )}
+              </label>
+              <select
+                required
+                value={newNoteLessonId}
+                onChange={(e) => setNewNoteLessonId(e.target.value)}
+                disabled={loadingCourseLessons || nonEmptyModules.length === 0}
+                className="field-input disabled:opacity-60"
+              >
+                {loadingCourseLessons ? (
+                  <option value="">Carregando aulas...</option>
+                ) : nonEmptyModules.length === 0 ? (
+                  <option value="">Nenhuma aula disponível neste curso</option>
+                ) : hasMultipleModules ? (
+                  nonEmptyModules.map((mod) => (
+                    <optgroup key={mod.id} label={mod.title}>
+                      {mod.lessons.map((lesson) => (
+                        <option key={lesson.id} value={lesson.id}>
+                          {lesson.lesson_code ? `${lesson.lesson_code} · ` : ""}
+                          {lesson.title}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))
+                ) : (
+                  nonEmptyModules[0].lessons.map((lesson) => (
+                    <option key={lesson.id} value={lesson.id}>
+                      {lesson.lesson_code ? `${lesson.lesson_code} · ` : ""}
+                      {lesson.title}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-white/80">Anotação</label>
+              <textarea
+                rows={4}
+                required
+                autoFocus
+                maxLength={5000}
+                value={newNoteContent}
+                onChange={(e) => setNewNoteContent(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    (e.ctrlKey || e.metaKey) &&
+                    e.key === "Enter" &&
+                    newNoteLessonId &&
+                    newNoteContent.trim()
+                  ) {
+                    e.preventDefault();
+                    handleCreateNote();
+                  }
+                }}
+                placeholder="Escreva sua anotação (suporta Markdown, listas e - [ ] tarefas)..."
+                className="field-input !min-h-[96px] py-2 text-sm"
+              />
+            </div>
+
+            {newNoteContent.trim().length > 0 && (
+              <div className="max-h-32 overflow-y-auto rounded-[8px] border border-dashed border-[var(--p-border)] bg-white/[0.02] px-3 py-2 text-xs">
+                <p className="font-mono-num mb-1 text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
+                  Pré-visualização
+                </p>
+                <MarkdownText content={newNoteContent} />
+              </div>
+            )}
+
+            {createNoteError && (
+              <p className="rounded-[8px] border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-300">
+                {createNoteError}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--p-border)] pt-4">
+            <span className="font-mono-num text-[10px] text-[var(--p-muted)]">
+              Ctrl+Enter para salvar
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                disabled={creatingNote}
+                className="btn-secondary !min-h-[36px] text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={creatingNote || loadingCourseLessons || !newNoteLessonId || !newNoteContent.trim()}
+                className="btn-primary !min-h-[36px] text-xs"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {creatingNote ? "Salvando..." : "Criar anotação"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </AnimatedModal>
 
       <AnimatedModal
         open={Boolean(convertingNote)}
