@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -40,6 +40,69 @@ export function Navbar() {
   const [passwordErr, setPasswordErr] = useState<string | null>(null);
   const [passwordOk, setPasswordOk] = useState(false);
   const [dueCount, setDueCount] = useState(0);
+  const lastPositiveDueRef = useRef(0);
+  if (dueCount > 0) lastPositiveDueRef.current = dueCount;
+  const badgeDisplayCount = dueCount > 0 ? dueCount : lastPositiveDueRef.current;
+  const navPillRef = useRef<HTMLSpanElement>(null);
+  const navLinkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
+  const prevNavKeyRef = useRef<string | null>(null);
+
+  const activeNavKey =
+    pathname === "/"
+      ? "catalog"
+      : pathname.startsWith("/notes")
+        ? "notes"
+        : pathname.startsWith("/review")
+          ? "review"
+          : null;
+
+  const activeNavKeyRef = useRef<string | null>(activeNavKey);
+  activeNavKeyRef.current = activeNavKey;
+
+  useLayoutEffect(() => {
+    const pill = navPillRef.current;
+    if (!pill) return;
+    if (!activeNavKey) {
+      pill.style.opacity = "0";
+      prevNavKeyRef.current = null;
+      return;
+    }
+    const target = navLinkRefs.current[activeNavKey];
+    if (!target || target.offsetWidth === 0) return;
+    const shouldAnimate = prevNavKeyRef.current !== null && prevNavKeyRef.current !== activeNavKey;
+    if (!shouldAnimate) {
+      pill.style.transition = "none";
+      pill.style.transform = `translateX(${target.offsetLeft}px)`;
+      pill.style.width = `${target.offsetWidth}px`;
+      void pill.offsetWidth;
+      pill.style.transition = "";
+    } else {
+      pill.style.transition = "";
+      pill.style.transform = `translateX(${target.offsetLeft}px)`;
+      pill.style.width = `${target.offsetWidth}px`;
+    }
+    pill.style.opacity = "1";
+    prevNavKeyRef.current = activeNavKey;
+  }, [activeNavKey, user]);
+
+  useEffect(() => {
+    const snapNavPill = () => {
+      const pill = navPillRef.current;
+      const key = activeNavKeyRef.current;
+      if (!pill || !key) return;
+      const target = navLinkRefs.current[key];
+      if (!target || target.offsetWidth === 0) return;
+      pill.style.transition = "none";
+      pill.style.transform = `translateX(${target.offsetLeft}px)`;
+      pill.style.width = `${target.offsetWidth}px`;
+      void pill.offsetWidth;
+      pill.style.transition = "";
+      pill.style.opacity = "1";
+    };
+    window.addEventListener("resize", snapNavPill);
+    document.fonts?.ready?.then(snapNavPill).catch(() => {});
+    return () => window.removeEventListener("resize", snapNavPill);
+  }, []);
 
   const closeAccountMenu = useCallback(() => {
     setAccountMenuOpen((prev) => {
@@ -188,12 +251,20 @@ export function Navbar() {
               <TrilhaLogo size={26} />
             </Link>
 
-            <nav aria-label="Navegação principal" className="hidden items-center gap-1 md:flex">
+            <nav aria-label="Navegação principal" className="relative hidden items-center gap-1 md:flex">
+              <span
+                ref={navPillRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute left-0 top-0 bottom-0 z-0 rounded-[8px] bg-[var(--p-surface)] opacity-0 transition-[transform,width,opacity] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+              />
               <Link
                 href="/"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
-                  pathname === "/"
-                    ? "bg-[var(--p-surface)] text-white"
+                ref={(el) => {
+                  navLinkRefs.current.catalog = el;
+                }}
+                className={`relative z-10 inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
+                  activeNavKey === "catalog"
+                    ? "text-white"
                     : "text-[var(--p-muted)] hover:text-white"
                 }`}
               >
@@ -201,9 +272,12 @@ export function Navbar() {
               </Link>
               <Link
                 href="/notes"
-                className={`inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
-                  pathname.startsWith("/notes")
-                    ? "bg-[var(--p-surface)] text-white"
+                ref={(el) => {
+                  navLinkRefs.current.notes = el;
+                }}
+                className={`relative z-10 inline-flex min-h-[38px] items-center rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
+                  activeNavKey === "notes"
+                    ? "text-white"
                     : "text-[var(--p-muted)] hover:text-white"
                 }`}
               >
@@ -211,9 +285,12 @@ export function Navbar() {
               </Link>
               <Link
                 href="/review"
-                className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
-                  pathname.startsWith("/review")
-                    ? "bg-[var(--p-surface)] text-white"
+                ref={(el) => {
+                  navLinkRefs.current.review = el;
+                }}
+                className={`relative z-10 inline-flex min-h-[38px] items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors duration-150 ${
+                  activeNavKey === "review"
+                    ? "text-white"
                     : "text-[var(--p-muted)] hover:text-white"
                 }`}
               >
@@ -224,7 +301,7 @@ export function Navbar() {
                   aria-hidden={dueCount === 0}
                 >
                   <span className="t-badge-dot font-mono-num rounded-full bg-[var(--p-accent)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--p-accent-ink)] shadow-sm">
-                    {dueCount > 99 ? "99+" : dueCount || ""}
+                    {badgeDisplayCount > 99 ? "99+" : badgeDisplayCount || ""}
                   </span>
                 </span>
               </Link>

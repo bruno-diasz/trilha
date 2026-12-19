@@ -1015,28 +1015,34 @@ export function VideoPlayer({
                         {speed}x
                       </button>
 
-                      {showSpeedMenu && (
-                        <div className="surface-card absolute bottom-full right-0 z-30 mb-2 w-24 overflow-hidden p-1 shadow-2xl">
-                          {SPEEDS.map((s) => (
-                            <button
-                              key={s}
-                              type="button"
-                              onClick={() => {
-                                setSpeed(s);
-                                setShowSpeedMenu(false);
-                              }}
-                              className={`font-mono-num flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-xs transition cursor-pointer ${
-                                speed === s
-                                  ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)] font-semibold"
-                                  : "text-white/85 hover:bg-white/10"
-                              }`}
-                            >
-                              <span>{s}x</span>
-                              {speed === s && <Check className="h-3 w-3" />}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      <div
+                        role="menu"
+                        aria-hidden={!showSpeedMenu}
+                        data-origin="bottom-right"
+                        className={`t-dropdown surface-card absolute bottom-full right-0 z-30 mb-2 w-24 overflow-hidden p-1 shadow-2xl ${
+                          showSpeedMenu ? "is-open" : ""
+                        }`}
+                      >
+                        {SPEEDS.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            tabIndex={showSpeedMenu ? 0 : -1}
+                            onClick={() => {
+                              setSpeed(s);
+                              setShowSpeedMenu(false);
+                            }}
+                            className={`font-mono-num flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                              speed === s
+                                ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)] font-semibold"
+                                : "text-white/85 hover:bg-white/10"
+                            }`}
+                          >
+                            <span>{s}x</span>
+                            {speed === s && <Check className="h-3 w-3" />}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     {/* Shortcuts popover */}
@@ -1059,46 +1065,49 @@ export function VideoPlayer({
                         <Keyboard className="h-4 w-4" />
                       </button>
 
-                      {showShortcuts && (
-                        <div
-                          role="dialog"
-                          aria-label="Atalhos de teclado"
-                          className="surface-card absolute bottom-full right-0 z-30 mb-2 w-64 p-3.5 shadow-2xl"
-                        >
-                          <div className="mb-2.5 flex items-center justify-between">
-                            <span className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
-                              Atalhos
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setShowShortcuts(false)}
-                              aria-label="Fechar atalhos"
-                              className="text-[var(--p-muted)] transition hover:text-white cursor-pointer"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                          <dl className="space-y-1.5 text-xs">
-                            {[
-                              ["Espaço / K", "Play / Pause"],
-                              ["J / L", "Voltar / Avançar 10s"],
-                              ["N / C", "Anotação / Flashcard"],
-                              ["Alt + X", "Fechar painel (sem sair de tela cheia)"],
-                              ["Shift + P / N", "Aula anterior / próxima"],
-                              ["< / >", "Velocidade"],
-                              ["T", "Modo teatro"],
-                              ["F / M", "Tela cheia / Mudo"],
-                            ].map(([keys, desc]) => (
-                              <div key={keys} className="flex items-center justify-between gap-2">
-                                <dt className="text-[var(--p-muted)]">{desc}</dt>
-                                <dd className="font-mono-num shrink-0 rounded-[4px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[10px] text-white/90">
-                                  {keys}
-                                </dd>
-                              </div>
-                            ))}
-                          </dl>
+                      <div
+                        role="dialog"
+                        aria-label="Atalhos de teclado"
+                        aria-hidden={!showShortcuts}
+                        data-origin="bottom-right"
+                        className={`t-dropdown surface-card absolute bottom-full right-0 z-30 mb-2 w-64 p-3.5 shadow-2xl ${
+                          showShortcuts ? "is-open" : ""
+                        }`}
+                      >
+                        <div className="mb-2.5 flex items-center justify-between">
+                          <span className="font-mono-num text-[11px] uppercase tracking-wider text-[var(--p-muted)]">
+                            Atalhos
+                          </span>
+                          <button
+                            type="button"
+                            tabIndex={showShortcuts ? 0 : -1}
+                            onClick={() => setShowShortcuts(false)}
+                            aria-label="Fechar atalhos"
+                            className="text-[var(--p-muted)] transition hover:text-white cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                      )}
+                        <dl className="space-y-1.5 text-xs">
+                          {[
+                            ["Espaço / K", "Play / Pause"],
+                            ["J / L", "Voltar / Avançar 10s"],
+                            ["N / C", "Anotação / Flashcard"],
+                            ["Alt + X", "Fechar painel (sem sair de tela cheia)"],
+                            ["Shift + P / N", "Aula anterior / próxima"],
+                            ["< / >", "Velocidade"],
+                            ["T", "Modo teatro"],
+                            ["F / M", "Tela cheia / Mudo"],
+                          ].map(([keys, desc]) => (
+                            <div key={keys} className="flex items-center justify-between gap-2">
+                              <dt className="text-[var(--p-muted)]">{desc}</dt>
+                              <dd className="font-mono-num shrink-0 rounded-[4px] border border-[var(--p-border)] bg-[var(--p-bg)] px-1.5 py-0.5 text-[10px] text-white/90">
+                                {keys}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
                     </div>
 
                     <span className="mx-0.5 hidden h-4 w-px bg-white/15 sm:inline-block" aria-hidden="true" />

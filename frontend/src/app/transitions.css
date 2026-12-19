@@ -311,8 +311,62 @@
   pointer-events: none;
 }
 
+.t-tabs-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.t-tab-line {
+  position: relative;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  min-height: 44px;
+  padding: 0 14px;
+  color: var(--tabs-text-muted);
+  cursor: pointer;
+  z-index: 1;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: color var(--tabs-dur) var(--tabs-ease);
+}
+@media (min-width: 640px) {
+  .t-tab-line {
+    padding: 0 20px;
+    font-size: 0.875rem;
+  }
+}
+.t-tab-line:not([aria-selected="true"]):hover {
+  color: #ffffff;
+}
+.t-tab-line[aria-selected="true"] {
+  color: #ffffff;
+}
+.t-tabs-line-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  width: 0;
+  background: var(--p-accent, #dafa9c);
+  border-radius: 9999px;
+  transform: translateX(0);
+  transition:
+    transform var(--tabs-dur) var(--tabs-ease),
+    width     var(--tabs-dur) var(--tabs-ease);
+  will-change: transform, width;
+  z-index: 2;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .t-tabs-pill, .t-tab { transition: none !important; }
+  .t-tabs-pill, .t-tab, .t-tabs-line-bar, .t-tab-line { transition: none !important; }
 }
 
 /* ── 21 · Accordion expand ───────────────────────────────────── */
@@ -326,6 +380,7 @@
   transition: grid-template-rows var(--acc-expand) var(--acc-ease);
 }
 .t-acc-panel-inner {
+  min-height: 0;
   overflow: hidden;
   opacity: 0;
   filter: blur(2px);
@@ -378,4 +433,132 @@
 
 @media (prefers-reduced-motion: reduce) {
   .t-toggle-thumb { animation: none !important; }
+}
+
+/* ── Flashcard deck directional swap & smooth answer reveal ─── */
+@keyframes t-card-in-next {
+  from {
+    opacity: 0;
+    transform: translate3d(42px, 6px, 0) rotate(1.1deg) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+@keyframes t-card-in-prev {
+  from {
+    opacity: 0;
+    transform: translate3d(-42px, 4px, 0) rotate(-1.1deg) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+}
+@keyframes t-card-in-requeue {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+@keyframes t-card-out-next {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-56px, -4px, 0) rotate(-1.6deg) scale(0.97);
+  }
+}
+@keyframes t-card-out-prev {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(56px, 4px, 0) rotate(1.6deg) scale(0.97);
+  }
+}
+@keyframes t-card-out-requeue {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.955);
+  }
+}
+
+.t-card-in-next {
+  animation: t-card-in-next 260ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+.t-card-in-prev {
+  animation: t-card-in-prev 260ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+.t-card-in-requeue {
+  animation: t-card-in-requeue 260ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+.t-card-out-next {
+  animation: t-card-out-next 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.t-card-out-prev {
+  animation: t-card-out-prev 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.t-card-out-requeue {
+  animation: t-card-out-requeue 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.t-card-answer {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.t-card-answer[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.t-card-answer-inner {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 180ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 200ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.t-card-answer[data-open="true"] .t-card-answer-inner {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-card-in-next,
+  .t-card-in-prev,
+  .t-card-in-requeue,
+  .t-card-out-next,
+  .t-card-out-prev,
+  .t-card-out-requeue {
+    animation: none !important;
+  }
+  .t-card-answer,
+  .t-card-answer-inner {
+    transition: none !important;
+    transform: none !important;
+  }
 }
