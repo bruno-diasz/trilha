@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     telegram_api_hash: str = ""
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    enable_docs: bool = False
 
     @property
     def cors_origin_list(self) -> list[str]:

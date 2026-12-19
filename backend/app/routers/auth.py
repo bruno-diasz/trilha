@@ -30,6 +30,12 @@ from app.schemas import (
     UserUpdateRequest,
 )
 from app.services.presence import presence_manager
+from app.services.rate_limit import (
+    get_client_ip,
+    login_fail_limiter,
+    login_request_limiter,
+    setup_request_limiter,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -48,6 +54,15 @@ async def initial_setup(
     db: AsyncSession = Depends(get_db),
 ):
     """Creates the very first ADMIN user when the database is empty."""
+    client_ip = get_client_ip(request)
+    retry_after = setup_request_limiter.record(client_ip)
+    if retry_after > 0:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Muitas requisições. Aguarde alguns instantes e tente novamente.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     count = (await db.execute(select(func.count(User.id)))).scalar_one()
     if count > 0:
         raise HTTPException(
@@ -81,21 +96,35 @@ async def login(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
+    client_ip = get_client_ip(request)
+    req_retry = login_request_limiter.record(client_ip)
+    fail_retry = login_fail_limiter.check(client_ip)
+    retry_after = max(req_retry, fail_retry)
+    if retry_after > 0:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Muitas tentativas de login. Aguarde alguns minutos e tente novamente.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     result = await db.execute(select(User).where(User.username == body.username.lower().strip()))
     user = result.scalar_one_or_none()
     if not user:
+        login_fail_limiter.record(client_ip)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuário ou senha incorretos",
         )
 
     if user.is_blocked:
+        login_fail_limiter.record(client_ip)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Conta bloqueada. Peça ao administrador para liberar o acesso.",
         )
 
     if not verify_password(body.password, user.password_hash):
+        login_fail_limiter.record(client_ip)
         can_be_blocked = True
         if user.role == "ADMIN":
             admin_count = (
@@ -131,6 +160,7 @@ async def login(
             detail="Usuário ou senha incorretos",
         )
 
+    login_fail_limiter.reset(client_ip)
     user.failed_login_attempts = 0
     user.last_seen_at = datetime.now(timezone.utc)
     await db.commit()
