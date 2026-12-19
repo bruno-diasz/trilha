@@ -38,7 +38,9 @@ export function CourseCard({
             <img
               src={cover}
               alt={course.title}
-              className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+              loading="lazy"
+              decoding="async"
+              className="h-full w-full object-cover will-change-transform [backface-visibility:hidden] transition-transform duration-300 ease-out group-hover:scale-[1.03]"
             />
           ) : (
             <div className="relative flex h-full w-full flex-col justify-between bg-[radial-gradient(rgba(218,250,156,0.08)_1px,transparent_1px)] [background-size:16px_16px] p-5">
@@ -59,7 +61,7 @@ export function CourseCard({
             href={playHref}
             aria-label={`Assistir ${course.title}`}
             title={course.last_lesson_id ? "Continuar assistindo" : "Assistir primeira aula"}
-            className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)] opacity-90 shadow-lg transition duration-200 hover:scale-105 sm:translate-y-1 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100"
+            className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full bg-[var(--p-accent)] text-[var(--p-accent-ink)] opacity-90 shadow-lg transition-[opacity,transform] duration-200 hover:scale-105 sm:translate-y-1 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100"
           >
             <Play className="ml-0.5 h-4 w-4 fill-current" />
           </Link>
@@ -72,10 +74,10 @@ export function CourseCard({
             aria-label={isQueued ? `Remover ${course.title} dos salvos` : `Salvar ${course.title}`}
             aria-pressed={isQueued}
             title={isQueued ? "Remover dos salvos" : "Salvar curso"}
-            className={`absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-[8px] backdrop-blur-sm transition cursor-pointer ${
+            className={`absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-[8px] transition-[opacity,border-color,color,background-color] duration-150 cursor-pointer ${
               isQueued
                 ? "bg-[var(--p-accent)] text-[var(--p-accent-ink)] shadow-sm"
-                : "border border-white/15 bg-black/65 text-white/80 opacity-90 hover:border-white/30 hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
+                : "border border-white/15 bg-black/80 text-white/80 opacity-90 hover:border-white/30 hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100"
             }`}
           >
             <Bookmark className={`h-3.5 w-3.5 ${isQueued ? "fill-current" : ""}`} />

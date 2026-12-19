@@ -25,20 +25,37 @@ export function AnimatedModal({
 }: AnimatedModalProps) {
   const [mounted, setMounted] = useState(open);
   const [phase, setPhase] = useState<"opening" | "open" | "closing">(open ? "open" : "opening");
+  const mountedRef = useRef(open);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
 
   useEffect(() => {
+    const cancelRafs = () => {
+      if (raf1Ref.current !== null) {
+        cancelAnimationFrame(raf1Ref.current);
+        raf1Ref.current = null;
+      }
+      if (raf2Ref.current !== null) {
+        cancelAnimationFrame(raf2Ref.current);
+        raf2Ref.current = null;
+      }
+    };
+
     if (open) {
       if (timerRef.current) clearTimeout(timerRef.current);
+      cancelRafs();
+      mountedRef.current = true;
       setMounted(true);
       setPhase("opening");
-      const raf = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setPhase("open"));
+      raf1Ref.current = requestAnimationFrame(() => {
+        raf2Ref.current = requestAnimationFrame(() => setPhase("open"));
       });
-      return () => cancelAnimationFrame(raf);
+      return cancelRafs;
     }
 
-    if (mounted) {
+    if (mountedRef.current) {
+      cancelRafs();
       setPhase("closing");
       const closeMs =
         parseFloat(
@@ -46,10 +63,11 @@ export function AnimatedModal({
         ) || 150;
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
+        mountedRef.current = false;
         setMounted(false);
       }, closeMs);
     }
-  }, [open, mounted]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !canClose || !onClose) return;
@@ -63,6 +81,8 @@ export function AnimatedModal({
   useEffect(() => {
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      if (raf1Ref.current !== null) cancelAnimationFrame(raf1Ref.current);
+      if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
     };
   }, []);
 

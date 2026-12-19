@@ -37,6 +37,7 @@ export function ClickSpark({
 }: ClickSparkProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sparksRef = useRef<Spark[]>([]);
+  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -75,13 +76,12 @@ export function ClickSpark({
     [easing]
   );
 
-  useEffect(() => {
+  const startLoop = useCallback(() => {
+    if (rafRef.current !== null) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-
-    let animationId = 0;
 
     const draw = (timestamp: number) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -111,12 +111,24 @@ export function ClickSpark({
         return true;
       });
 
-      animationId = requestAnimationFrame(draw);
+      if (sparksRef.current.length > 0) {
+        rafRef.current = requestAnimationFrame(draw);
+      } else {
+        rafRef.current = null;
+      }
     };
 
-    animationId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(animationId);
+    rafRef.current = requestAnimationFrame(draw);
   }, [sparkColor, sparkSize, sparkRadius, duration, easeFunc, extraScale]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, []);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (
@@ -139,6 +151,7 @@ export function ClickSpark({
       startTime: now,
     }));
     sparksRef.current.push(...newSparks);
+    startLoop();
   };
 
   return (

@@ -54,6 +54,8 @@ export function DotGrid({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dotsRef = useRef<Dot[]>([]);
+  const sizeRef = useRef({ width: 0, height: 0 });
+  const wakeRef = useRef<(() => void) | null>(null);
   const pointerRef = useRef({ x: -9999, y: -9999, vx: 0, vy: 0, lastX: 0, lastY: 0, active: false });
 
   const baseRgb = useMemo(() => hexToRgb(baseColor), [baseColor]);
@@ -65,6 +67,7 @@ export function DotGrid({
     if (!wrap || !canvas) return;
 
     const { width, height } = wrap.getBoundingClientRect();
+    sizeRef.current = { width, height };
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     canvas.width = Math.max(1, Math.floor(width * dpr));
@@ -98,6 +101,7 @@ export function DotGrid({
       }
     }
     dotsRef.current = dots;
+    wakeRef.current?.();
   }, [dotSize, gap]);
 
   useEffect(() => {
@@ -122,11 +126,12 @@ export function DotGrid({
     const radius = dotSize / 2;
     const proxSq = proximity * proximity;
 
-    const renderFrame = () => {
-      const { width, height } = canvas.getBoundingClientRect();
+    const renderFrame = (): boolean => {
+      const { width, height } = sizeRef.current;
       ctx.clearRect(0, 0, width, height);
 
       const { x: px, y: py, vx: pvx, vy: pvy, active } = pointerRef.current;
+      let moving = false;
 
       for (const dot of dotsRef.current) {
         if (!prefersReduced) {
@@ -150,6 +155,20 @@ export function DotGrid({
           dot.vy *= resistance;
           dot.xOffset += dot.vx;
           dot.yOffset += dot.vy;
+
+          if (
+            Math.abs(dot.xOffset) > 0.05 ||
+            Math.abs(dot.yOffset) > 0.05 ||
+            Math.abs(dot.vx) > 0.02 ||
+            Math.abs(dot.vy) > 0.02
+          ) {
+            moving = true;
+          } else {
+            dot.xOffset = 0;
+            dot.yOffset = 0;
+            dot.vx = 0;
+            dot.vy = 0;
+          }
         }
 
         const ox = dot.cx + dot.xOffset;
@@ -176,21 +195,44 @@ export function DotGrid({
         ctx.fillStyle = fill;
         ctx.fill();
       }
+
+      return moving;
     };
 
     if (prefersReduced) {
+      wakeRef.current = () => {
+        renderFrame();
+      };
       renderFrame();
-      return;
+      return () => {
+        wakeRef.current = null;
+      };
     }
 
     let rafId = 0;
     const loop = () => {
+      rafId = 0;
       pointerRef.current.vx *= 0.85;
       pointerRef.current.vy *= 0.85;
-      renderFrame();
-      rafId = requestAnimationFrame(loop);
+      const moving = renderFrame();
+      const stillActive =
+        pointerRef.current.active ||
+        moving ||
+        Math.abs(pointerRef.current.vx) > 0.05 ||
+        Math.abs(pointerRef.current.vy) > 0.05;
+      if (stillActive) {
+        rafId = requestAnimationFrame(loop);
+      }
     };
-    rafId = requestAnimationFrame(loop);
+
+    const ensureRunning = () => {
+      if (!rafId) {
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
+    wakeRef.current = ensureRunning;
+    renderFrame();
 
     const onMove = (e: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
@@ -204,12 +246,14 @@ export function DotGrid({
       pr.x = x;
       pr.y = y;
       pr.active = true;
+      ensureRunning();
     };
 
     const onLeave = () => {
       pointerRef.current.active = false;
       pointerRef.current.x = -9999;
       pointerRef.current.y = -9999;
+      ensureRunning();
     };
 
     const onClick = (e: MouseEvent) => {
@@ -226,6 +270,7 @@ export function DotGrid({
           dot.vy += (dy / dist) * shockStrength * falloff * 2.2;
         }
       }
+      ensureRunning();
     };
 
     window.addEventListener("mousemove", onMove, { passive: true });
@@ -233,7 +278,8 @@ export function DotGrid({
     window.addEventListener("click", onClick);
 
     return () => {
-      cancelAnimationFrame(rafId);
+      wakeRef.current = null;
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseleave", onLeave);
       window.removeEventListener("click", onClick);

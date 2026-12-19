@@ -38,10 +38,14 @@ export function CountUp({
       return;
     }
 
-    const id = requestAnimationFrame(() => {
-      requestAnimationFrame(() => setSettled(true));
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setSettled(true));
     });
-    return () => cancelAnimationFrame(id);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
   }, [animateOnMount]);
 
   const displayStr =

@@ -490,7 +490,9 @@ export default function DashboardPage() {
                           <img
                             src={cover}
                             alt={item.course_title}
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                            loading="lazy"
+                            decoding="async"
+                            className="h-full w-full object-cover will-change-transform [backface-visibility:hidden] transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         ) : (
                           <div className="flex h-full w-full items-center justify-center text-[var(--p-muted)]">

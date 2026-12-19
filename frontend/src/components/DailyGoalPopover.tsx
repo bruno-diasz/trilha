@@ -42,7 +42,10 @@ export function DailyGoalPopover({ minutes, onChange }: DailyGoalPopoverProps) {
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const raf1Ref = useRef<number | null>(null);
+  const raf2Ref = useRef<number | null>(null);
 
   const updatePosition = useCallback(() => {
     const btn = triggerRef.current;
@@ -73,17 +76,31 @@ export function DailyGoalPopover({ minutes, onChange }: DailyGoalPopoverProps) {
   }, [minutes, updatePosition]);
 
   useEffect(() => {
+    const cancelRafs = () => {
+      if (raf1Ref.current !== null) {
+        cancelAnimationFrame(raf1Ref.current);
+        raf1Ref.current = null;
+      }
+      if (raf2Ref.current !== null) {
+        cancelAnimationFrame(raf2Ref.current);
+        raf2Ref.current = null;
+      }
+    };
+
     if (open) {
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      cancelRafs();
+      mountedRef.current = true;
       setMounted(true);
       setPhase("opening");
-      const raf = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setPhase("open"));
+      raf1Ref.current = requestAnimationFrame(() => {
+        raf2Ref.current = requestAnimationFrame(() => setPhase("open"));
       });
-      return () => cancelAnimationFrame(raf);
+      return cancelRafs;
     }
 
-    if (mounted) {
+    if (mountedRef.current) {
+      cancelRafs();
       setPhase("closing");
       const closeMs =
         parseFloat(
@@ -91,14 +108,17 @@ export function DailyGoalPopover({ minutes, onChange }: DailyGoalPopoverProps) {
         ) || 150;
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
       closeTimerRef.current = setTimeout(() => {
+        mountedRef.current = false;
         setMounted(false);
       }, closeMs);
     }
-  }, [open, mounted]);
+  }, [open]);
 
   useEffect(() => {
     return () => {
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      if (raf1Ref.current !== null) cancelAnimationFrame(raf1Ref.current);
+      if (raf2Ref.current !== null) cancelAnimationFrame(raf2Ref.current);
     };
   }, []);
 
