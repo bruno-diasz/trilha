@@ -1,6 +1,7 @@
 import asyncio
 import ipaddress
 import logging
+import re
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,6 +30,8 @@ from app.models import (
     UserCoursePriority,
 )
 from app.schemas import (
+    BulkRenameLessonsRequest,
+    BulkRenameLessonsResponse,
     ContinueWatchingItem,
     CourseCoverUrlRequest,
     CoursePriorityRequest,
@@ -1152,6 +1155,115 @@ async def reset_course_progress(
         )
     )
     await db.commit()
+
+
+def _compute_renamed_title(
+    title: str,
+    *,
+    mode: str,
+    find: str = "",
+    replace: str = "",
+    match_position: str = "anywhere",
+    case_sensitive: bool = False,
+    text: str = "",
+) -> tuple[str, bool]:
+    """Compute a new lesson title for bulk rename. Returns (new_title, skipped_empty)."""
+    if mode == "add_prefix":
+        if not text:
+            return title, False
+        candidate = f"{text}{title}".strip()
+        if not candidate:
+            return title, True
+        return candidate[:255], False
+
+    if mode == "add_suffix":
+        if not text:
+            return title, False
+        candidate = f"{title}{text}".strip()
+        if not candidate:
+            return title, True
+        return candidate[:255], False
+
+    if not find:
+        return title, False
+
+    if match_position == "prefix":
+        matched = title.startswith(find) if case_sensitive else title.lower().startswith(find.lower())
+        if not matched:
+            return title, False
+        candidate = f"{replace}{title[len(find):]}".strip()
+    elif match_position == "suffix":
+        matched = title.endswith(find) if case_sensitive else title.lower().endswith(find.lower())
+        if not matched:
+            return title, False
+        candidate = f"{title[:-len(find)]}{replace}".strip()
+    else:
+        if case_sensitive:
+            if find not in title:
+                return title, False
+            candidate = title.replace(find, replace).strip()
+        else:
+            pattern = re.compile(re.escape(find), re.IGNORECASE)
+            if not pattern.search(title):
+                return title, False
+            candidate = pattern.sub(lambda _: replace, title).strip()
+
+    candidate = re.sub(r"\s{2,}", " ", candidate).strip()
+    if not candidate:
+        return title, True
+    return candidate[:255], False
+
+
+@router.post("/{course_id}/lessons/bulk-rename", response_model=BulkRenameLessonsResponse)
+async def bulk_rename_lessons(
+    course_id: str,
+    body: BulkRenameLessonsRequest,
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    course_exists = (
+        await db.execute(select(Course.id).where(Course.id == course_id))
+    ).scalar_one_or_none()
+    if not course_exists:
+        raise HTTPException(status_code=404, detail="Curso não encontrado")
+
+    if body.mode == "replace" and not body.find:
+        raise HTTPException(status_code=400, detail="Informe o texto que deseja localizar.")
+    if body.mode in {"add_prefix", "add_suffix"} and not body.text:
+        raise HTTPException(status_code=400, detail="Informe o texto que deseja adicionar.")
+
+    stmt = select(Lesson.id, Lesson.title).where(Lesson.course_id == course_id)
+    if body.module_id:
+        stmt = stmt.where(Lesson.module_id == body.module_id)
+
+    rows = (await db.execute(stmt)).all()
+    updates: list[dict[str, str]] = []
+    skipped_empty = 0
+
+    for lesson_id, current_title in rows:
+        new_title, was_empty = _compute_renamed_title(
+            current_title,
+            mode=body.mode,
+            find=body.find,
+            replace=body.replace,
+            match_position=body.match_position,
+            case_sensitive=body.case_sensitive,
+            text=body.text,
+        )
+        if was_empty:
+            skipped_empty += 1
+            continue
+        if new_title != current_title:
+            updates.append({"id": lesson_id, "title": new_title})
+
+    if updates:
+        await db.execute(update(Lesson), updates)
+        await db.commit()
+
+    return BulkRenameLessonsResponse(
+        updated_count=len(updates),
+        skipped_empty_count=skipped_empty,
+    )
 
 
 @router.delete("/{course_id}", status_code=status.HTTP_204_NO_CONTENT)

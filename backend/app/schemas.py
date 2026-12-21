@@ -310,6 +310,21 @@ class LessonUpdateRequest(BaseModel):
     description_caption: Optional[str] = None
 
 
+class BulkRenameLessonsRequest(BaseModel):
+    module_id: Optional[str] = None
+    mode: str = Field(pattern="^(replace|add_prefix|add_suffix)$")
+    find: str = Field(default="", max_length=255)
+    replace: str = Field(default="", max_length=255)
+    match_position: str = Field(default="anywhere", pattern="^(anywhere|prefix|suffix)$")
+    case_sensitive: bool = False
+    text: str = Field(default="", max_length=255)
+
+
+class BulkRenameLessonsResponse(BaseModel):
+    updated_count: int
+    skipped_empty_count: int = 0
+
+
 class ProgressUpdateRequest(BaseModel):
     position_seconds: int = Field(ge=0)
     is_completed: Optional[bool] = None

@@ -1,16 +1,21 @@
 "use client";
 
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
   ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Check,
   ChevronDown,
   ExternalLink,
   Eye,
   EyeOff,
+  GripVertical,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -19,6 +24,7 @@ import {
   Search,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import { API_BASE, apiFetch, CourseDetail, getToken, Lesson, mediaUrl, Tag, User } from "@/lib/api";
@@ -28,9 +34,11 @@ import {
   accessModeToPayload,
   accessStateToMode,
 } from "@/components/AccessSelector";
+import { AnimatedModal } from "@/components/AnimatedModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { LazyMount, LoadMoreSentinel } from "@/components/LazyMount";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { useAuth } from "@/components/AuthProvider";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { clearViewCache } from "@/lib/viewCache";
@@ -44,6 +52,72 @@ interface LessonDraft {
 
 const EDIT_MODULE_PAGE_SIZE = 50;
 const EDIT_ROW_PX = 55;
+
+type BulkRenameMode = "replace" | "add_prefix" | "add_suffix";
+type BulkMatchPosition = "anywhere" | "prefix" | "suffix";
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function computeRenamedTitle(
+  title: string,
+  opts: {
+    mode: BulkRenameMode;
+    find: string;
+    replace: string;
+    matchPosition: BulkMatchPosition;
+    caseSensitive: boolean;
+    text: string;
+  }
+): { title: string; skippedEmpty: boolean } {
+  const { mode, find, replace, matchPosition, caseSensitive, text } = opts;
+
+  if (mode === "add_prefix") {
+    if (!text) return { title, skippedEmpty: false };
+    const candidate = `${text}${title}`.trim();
+    if (!candidate) return { title, skippedEmpty: true };
+    return { title: candidate.slice(0, 255), skippedEmpty: false };
+  }
+
+  if (mode === "add_suffix") {
+    if (!text) return { title, skippedEmpty: false };
+    const candidate = `${title}${text}`.trim();
+    if (!candidate) return { title, skippedEmpty: true };
+    return { title: candidate.slice(0, 255), skippedEmpty: false };
+  }
+
+  if (!find) return { title, skippedEmpty: false };
+
+  let candidate: string;
+  if (matchPosition === "prefix") {
+    const matched = caseSensitive
+      ? title.startsWith(find)
+      : title.toLowerCase().startsWith(find.toLowerCase());
+    if (!matched) return { title, skippedEmpty: false };
+    candidate = `${replace}${title.slice(find.length)}`.trim();
+  } else if (matchPosition === "suffix") {
+    const matched = caseSensitive
+      ? title.endsWith(find)
+      : title.toLowerCase().endsWith(find.toLowerCase());
+    if (!matched) return { title, skippedEmpty: false };
+    candidate = `${title.slice(0, -find.length)}${replace}`.trim();
+  } else {
+    if (caseSensitive) {
+      if (!title.includes(find)) return { title, skippedEmpty: false };
+      candidate = title.split(find).join(replace).trim();
+    } else {
+      const regex = new RegExp(escapeRegExp(find), "gi");
+      if (!regex.test(title)) return { title, skippedEmpty: false };
+      regex.lastIndex = 0;
+      candidate = title.replace(regex, () => replace).trim();
+    }
+  }
+
+  candidate = candidate.replace(/\s{2,}/g, " ").trim();
+  if (!candidate) return { title, skippedEmpty: true };
+  return { title: candidate.slice(0, 255), skippedEmpty: false };
+}
 
 const EditLessonRow = memo(function EditLessonRow({
   lesson,
@@ -138,6 +212,10 @@ export default function EditCoursePage() {
 
   // Draft state for modules & lessons (lessonDrafts is sparse: only modified lessons are stored)
   const [moduleTitles, setModuleTitles] = useState<Record<string, string>>({});
+  const [moduleOrder, setModuleOrder] = useState<string[]>([]);
+  const [draggingModId, setDraggingModId] = useState<string | null>(null);
+  const lastDragSwapRef = useRef<number>(0);
+  const dragClientYRef = useRef<number | null>(null);
   const [lessonDrafts, setLessonDrafts] = useState<Record<string, LessonDraft>>({});
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
   const [moduleVisibleLimits, setModuleVisibleLimits] = useState<Record<string, number>>({});
@@ -145,11 +223,22 @@ export default function EditCoursePage() {
   const deferredLessonQuery = useDeferredValue(lessonQuery);
 
   const [newModuleTitle, setNewModuleTitle] = useState("");
+  const [showAddModuleForm, setShowAddModuleForm] = useState(false);
   const [savingAll, setSavingAll] = useState(false);
   const [togglingArchive, setTogglingArchive] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingCourse, setDeletingCourse] = useState(false);
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkModuleId, setBulkModuleId] = useState("");
+  const [bulkMode, setBulkMode] = useState<BulkRenameMode>("replace");
+  const [bulkFind, setBulkFind] = useState("");
+  const [bulkReplace, setBulkReplace] = useState("");
+  const [bulkPosition, setBulkPosition] = useState<BulkMatchPosition>("anywhere");
+  const [bulkCaseSensitive, setBulkCaseSensitive] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [bulkApplying, setBulkApplying] = useState(false);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [coverUrlInput, setCoverUrlInput] = useState("");
   const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
@@ -184,6 +273,7 @@ export default function EditCoursePage() {
       nextExpanded[mod.id] = true;
     }
     setModuleTitles(modMap);
+    setModuleOrder(c.modules.map((m) => m.id));
     setLessonDrafts({});
     setModuleVisibleLimits({});
     setExpandedModules(nextExpanded);
@@ -219,19 +309,97 @@ export default function EditCoursePage() {
     return map;
   }, [course]);
 
-  const moduleOptions = useMemo(() => {
+  const orderedModules = useMemo(() => {
     if (!course) return [];
-    return course.modules.map((m) => ({
+    if (moduleOrder.length === 0) return course.modules;
+    const byId = new Map(course.modules.map((m) => [m.id, m]));
+    const sorted = moduleOrder
+      .map((id) => byId.get(id))
+      .filter((m): m is (typeof course.modules)[number] => Boolean(m));
+    if (sorted.length === course.modules.length) return sorted;
+    const seen = new Set(sorted.map((m) => m.id));
+    for (const m of course.modules) {
+      if (!seen.has(m.id)) sorted.push(m);
+    }
+    return sorted;
+  }, [course, moduleOrder]);
+
+  const moveModule = useCallback((modId: string, direction: -1 | 1) => {
+    setModuleOrder((prev) => {
+      const idx = prev.indexOf(modId);
+      if (idx < 0) return prev;
+      const target = idx + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!draggingModId) {
+      dragClientYRef.current = null;
+      return;
+    }
+
+    const EDGE_PX = 120;
+    const MAX_SPEED = 18;
+    let rafId: number | null = null;
+
+    const onWindowDragOver = (e: DragEvent) => {
+      dragClientYRef.current = e.clientY;
+    };
+
+    const tick = () => {
+      const y = dragClientYRef.current;
+      if (y !== null) {
+        const vh = window.innerHeight;
+        if (y < EDGE_PX) {
+          const ratio = (EDGE_PX - y) / EDGE_PX;
+          window.scrollBy(0, -Math.max(2, Math.round(ratio * MAX_SPEED)));
+        } else if (y > vh - EDGE_PX) {
+          const ratio = (y - (vh - EDGE_PX)) / EDGE_PX;
+          window.scrollBy(0, Math.max(2, Math.round(ratio * MAX_SPEED)));
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    window.addEventListener("dragover", onWindowDragOver);
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      dragClientYRef.current = null;
+    };
+  }, [draggingModId]);
+
+  const reorderModule = useCallback((sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    setModuleOrder((prev) => {
+      const fromIdx = prev.indexOf(sourceId);
+      const toIdx = prev.indexOf(targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      const next = prev.slice();
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const moduleOptions = useMemo(() => {
+    return orderedModules.map((m) => ({
       id: m.id,
       title: moduleTitles[m.id] ?? m.title,
     }));
-  }, [course, moduleTitles]);
+  }, [orderedModules, moduleTitles]);
 
   const filteredModules = useMemo(() => {
     if (!course) return [];
     const term = deferredLessonQuery.trim().toLowerCase();
-    if (!term) return course.modules;
-    return course.modules
+    if (!term) return orderedModules;
+    return orderedModules
       .map((mod) => {
         const modTitle = (moduleTitles[mod.id] ?? mod.title).toLowerCase();
         const modMatches = modTitle.includes(term);
@@ -246,7 +414,7 @@ export default function EditCoursePage() {
         return { ...mod, lessons };
       })
       .filter((mod) => mod.lessons.length > 0);
-  }, [course, deferredLessonQuery, moduleTitles, lessonDrafts]);
+  }, [course, orderedModules, deferredLessonQuery, moduleTitles, lessonDrafts]);
 
   // Compute exact diff against persisted course in O(edited) instead of O(all lessons)
   const diff = useMemo(() => {
@@ -254,7 +422,7 @@ export default function EditCoursePage() {
       return {
         courseChanged: false,
         coverChanged: false,
-        changedModules: [] as Array<{ id: string; title: string }>,
+        changedModules: [] as Array<{ id: string; title?: string; sort_order?: number }>,
         changedLessons: [] as Array<{ id: string; patch: Partial<LessonDraft> }>,
         totalChanges: 0,
       };
@@ -275,11 +443,21 @@ export default function EditCoursePage() {
 
     const coverChanged = Boolean(pendingCoverFile || coverUrlInput.trim().startsWith("http"));
 
-    const changedModules: Array<{ id: string; title: string }> = [];
-    for (const mod of course.modules) {
+    const origOrder = course.modules.map((m) => m.id);
+    const orderChanged = orderedModules.some((m, idx) => origOrder[idx] !== m.id);
+
+    const changedModules: Array<{ id: string; title?: string; sort_order?: number }> = [];
+    for (let idx = 0; idx < orderedModules.length; idx++) {
+      const mod = orderedModules[idx];
       const draftModTitle = (moduleTitles[mod.id] ?? mod.title).trim();
-      if (draftModTitle && draftModTitle !== mod.title) {
-        changedModules.push({ id: mod.id, title: draftModTitle });
+      const titleChanged = Boolean(draftModTitle && draftModTitle !== mod.title);
+      const sortChanged = orderChanged && (mod.sort_order !== idx || origOrder[idx] !== mod.id);
+      if (titleChanged || sortChanged) {
+        changedModules.push({
+          id: mod.id,
+          ...(titleChanged ? { title: draftModTitle } : {}),
+          ...(sortChanged ? { sort_order: idx } : {}),
+        });
       }
     }
 
@@ -307,6 +485,7 @@ export default function EditCoursePage() {
     return { courseChanged, coverChanged, changedModules, changedLessons, totalChanges };
   }, [
     course,
+    orderedModules,
     lessonsById,
     title,
     description,
@@ -399,7 +578,10 @@ export default function EditCoursePage() {
         tasks.push(
           apiFetch(`/api/courses/modules/${m.id}`, {
             method: "PATCH",
-            body: JSON.stringify({ title: m.title }),
+            body: JSON.stringify({
+              ...(m.title !== undefined ? { title: m.title } : {}),
+              ...(m.sort_order !== undefined ? { sort_order: m.sort_order } : {}),
+            }),
           })
         );
       }
@@ -425,6 +607,105 @@ export default function EditCoursePage() {
     }
   }
 
+  const bulkPreview = useMemo(() => {
+    if (!bulkModalOpen || !course) {
+      return {
+        totalAffected: 0,
+        skippedEmpty: 0,
+        samples: [] as Array<{ id: string; before: string; after: string }>,
+      };
+    }
+
+    let totalAffected = 0;
+    let skippedEmpty = 0;
+    const samples: Array<{ id: string; before: string; after: string }> = [];
+
+    for (const mod of course.modules) {
+      if (bulkModuleId && mod.id !== bulkModuleId) continue;
+      for (const lesson of mod.lessons) {
+        const res = computeRenamedTitle(lesson.title, {
+          mode: bulkMode,
+          find: bulkFind,
+          replace: bulkReplace,
+          matchPosition: bulkPosition,
+          caseSensitive: bulkCaseSensitive,
+          text: bulkText,
+        });
+        if (res.skippedEmpty) {
+          skippedEmpty++;
+          continue;
+        }
+        if (res.title !== lesson.title) {
+          totalAffected++;
+          if (samples.length < 6) {
+            samples.push({ id: lesson.id, before: lesson.title, after: res.title });
+          }
+        }
+      }
+    }
+
+    return { totalAffected, skippedEmpty, samples };
+  }, [
+    bulkModalOpen,
+    course,
+    bulkModuleId,
+    bulkMode,
+    bulkFind,
+    bulkReplace,
+    bulkPosition,
+    bulkCaseSensitive,
+    bulkText,
+  ]);
+
+  function openBulkRenameModal() {
+    setBulkModuleId("");
+    setBulkMode("replace");
+    setBulkFind("");
+    setBulkReplace("");
+    setBulkPosition("anywhere");
+    setBulkCaseSensitive(false);
+    setBulkText("");
+    setBulkError(null);
+    setBulkModalOpen(true);
+  }
+
+  async function handleApplyBulkRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!course || bulkApplying || bulkPreview.totalAffected === 0) return;
+    setBulkApplying(true);
+    setBulkError(null);
+    try {
+      const res = await apiFetch<{ updated_count: number; skipped_empty_count: number }>(
+        `/api/courses/${params.id}/lessons/bulk-rename`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            module_id: bulkModuleId || null,
+            mode: bulkMode,
+            find: bulkFind,
+            replace: bulkReplace,
+            match_position: bulkPosition,
+            case_sensitive: bulkCaseSensitive,
+            text: bulkText,
+          }),
+        }
+      );
+      setBulkModalOpen(false);
+      clearViewCache();
+      await loadData();
+      const msg =
+        res.updated_count === 1
+          ? "1 aula renomeada em lote."
+          : `${res.updated_count} aulas renomeadas em lote.`;
+      setStatusMsg(msg);
+      setTimeout(() => setStatusMsg(null), 3000);
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : "Erro ao renomear aulas em lote.");
+    } finally {
+      setBulkApplying(false);
+    }
+  }
+
   async function handleAddModule(e: React.FormEvent) {
     e.preventDefault();
     if (!newModuleTitle.trim()) return;
@@ -433,6 +714,7 @@ export default function EditCoursePage() {
       body: JSON.stringify({ title: newModuleTitle.trim() }),
     });
     setNewModuleTitle("");
+    setShowAddModuleForm(false);
     await loadData();
   }
 
@@ -730,64 +1012,124 @@ export default function EditCoursePage() {
         </div>
       </form>
 
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <form onSubmit={handleAddModule} className="flex flex-1 flex-col gap-2.5 sm:flex-row">
-          <input
-            type="text"
-            value={newModuleTitle}
-            onChange={(e) => setNewModuleTitle(e.target.value)}
-            placeholder="Nome de um novo módulo..."
-            className="field-input"
-          />
-          <button type="submit" className="btn-secondary shrink-0">
-            <Plus className="h-4 w-4" />
-            Adicionar módulo
-          </button>
-        </form>
+      <section className="space-y-3 pt-2">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--p-border)] pb-3">
+          <div>
+            <h2 className="text-base font-medium text-white">Módulos e aulas</h2>
+            <p className="font-mono-num mt-0.5 text-xs text-[var(--p-muted)]">
+              {course.modules.length} {course.modules.length === 1 ? "módulo" : "módulos"} ·{" "}
+              {course.modules.reduce((acc, m) => acc + m.lessons.length, 0)} aulas
+            </p>
+          </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 sm:w-56 sm:flex-none">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--p-muted)]" />
-            <input
-              type="search"
-              aria-label="Filtrar aulas para edição"
-              value={lessonQuery}
-              onChange={(e) => setLessonQuery(e.target.value)}
-              placeholder="Buscar aula ou código..."
-              className="field-input !pl-8 !pr-8 text-xs"
-            />
-            {lessonQuery && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddModuleForm((prev) => !prev)}
+              className={`btn-secondary !min-h-[36px] text-xs ${
+                showAddModuleForm ? "!border-[var(--p-accent)]/50 !text-[var(--p-accent)]" : ""
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Novo módulo
+            </button>
+
+            <button
+              type="button"
+              onClick={openBulkRenameModal}
+              disabled={course.total_lessons === 0}
+              title="Remover, substituir ou adicionar prefixo/sufixo em várias aulas de uma vez"
+              className="btn-secondary !min-h-[36px] text-xs"
+            >
+              <Wand2 className="h-3.5 w-3.5 text-[var(--p-accent)]" />
+              Renomear em lote
+            </button>
+
+            {filteredModules.length > 0 && (
               <button
                 type="button"
-                onClick={() => setLessonQuery("")}
-                aria-label="Limpar busca"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--p-muted)] hover:text-white cursor-pointer"
+                onClick={() => {
+                  const allExpanded = filteredModules.every((m) => !!expandedModules[m.id]);
+                  const next: Record<string, boolean> = { ...expandedModules };
+                  for (const m of filteredModules) {
+                    next[m.id] = !allExpanded;
+                  }
+                  setExpandedModules(next);
+                }}
+                className="btn-secondary !min-h-[36px] text-xs"
               >
-                <X className="h-3.5 w-3.5" />
+                {filteredModules.every((m) => !!expandedModules[m.id])
+                  ? "Recolher todos"
+                  : "Expandir todos"}
               </button>
             )}
           </div>
+        </div>
 
-          {filteredModules.length > 0 && (
+        {showAddModuleForm && (
+          <form
+            onSubmit={handleAddModule}
+            className="content-reveal surface-card flex flex-col gap-2.5 p-3 sm:flex-row sm:items-center"
+          >
+            <input
+              type="text"
+              autoFocus
+              value={newModuleTitle}
+              onChange={(e) => setNewModuleTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setShowAddModuleForm(false);
+                  setNewModuleTitle("");
+                }
+              }}
+              placeholder="Nome do novo módulo..."
+              className="field-input !min-h-[38px] flex-1 text-xs"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddModuleForm(false);
+                  setNewModuleTitle("");
+                }}
+                className="btn-secondary !min-h-[36px] text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!newModuleTitle.trim()}
+                className="btn-primary !min-h-[36px] text-xs"
+              >
+                <Check className="h-3.5 w-3.5" />
+                Criar módulo
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--p-muted)]" />
+          <input
+            type="search"
+            aria-label="Filtrar aulas para edição"
+            value={lessonQuery}
+            onChange={(e) => setLessonQuery(e.target.value)}
+            placeholder="Buscar aula por nome ou código..."
+            className="field-input !pl-10 !pr-9 text-xs"
+          />
+          {lessonQuery && (
             <button
               type="button"
-              onClick={() => {
-                const allExpanded = filteredModules.every((m) => !!expandedModules[m.id]);
-                const next: Record<string, boolean> = { ...expandedModules };
-                for (const m of filteredModules) {
-                  next[m.id] = !allExpanded;
-                }
-                setExpandedModules(next);
-              }}
-              className="btn-secondary shrink-0 text-xs"
+              onClick={() => setLessonQuery("")}
+              aria-label="Limpar busca"
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--p-muted)] hover:text-white cursor-pointer"
             >
-              {filteredModules.every((m) => !!expandedModules[m.id])
-                ? "Recolher todos"
-                : "Expandir todos"}
+              <X className="h-4 w-4" />
             </button>
           )}
         </div>
-      </div>
+      </section>
 
       <div className="space-y-4">
         {filteredModules.length === 0 ? (
@@ -795,17 +1137,93 @@ export default function EditCoursePage() {
             Nenhuma aula encontrada para &ldquo;{lessonQuery}&rdquo;.
           </div>
         ) : (
-          filteredModules.map((mod) => {
+          filteredModules.map((mod, modIdx) => {
             const isOpen = !!expandedModules[mod.id] || deferredLessonQuery.trim().length > 0;
             const visibleLimit = moduleVisibleLimits[mod.id] ?? EDIT_MODULE_PAGE_SIZE;
             const visibleLessons =
               mod.lessons.length > visibleLimit ? mod.lessons.slice(0, visibleLimit) : mod.lessons;
             const remaining = mod.lessons.length - visibleLessons.length;
+            const canReorder = orderedModules.length > 1 && !deferredLessonQuery.trim();
+            const isDragging = draggingModId === mod.id;
 
             return (
-              <div key={mod.id} className="surface-card overflow-hidden">
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.02] px-4 py-3">
+              <div
+                key={mod.id}
+                onDragOver={
+                  canReorder
+                    ? (e) => {
+                        if (!draggingModId || draggingModId === mod.id) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+
+                        const now = performance.now();
+                        if (now - lastDragSwapRef.current < 110) return;
+
+                        const fromIdx = moduleOrder.indexOf(draggingModId);
+                        const toIdx = moduleOrder.indexOf(mod.id);
+                        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const midY = rect.top + rect.height / 2;
+                        const draggingDown = fromIdx < toIdx;
+                        if (draggingDown && e.clientY < midY) return;
+                        if (!draggingDown && e.clientY > midY) return;
+
+                        lastDragSwapRef.current = now;
+                        reorderModule(draggingModId, mod.id);
+                      }
+                    : undefined
+                }
+                onDrop={
+                  canReorder
+                    ? (e) => {
+                        e.preventDefault();
+                        setDraggingModId(null);
+                      }
+                    : undefined
+                }
+                className={`surface-card overflow-hidden transition-[opacity,border-color,background-color] duration-150 ${
+                  isDragging
+                    ? "border-dashed !border-[var(--p-accent)]/60 bg-[var(--p-accent)]/[0.03] opacity-70"
+                    : ""
+                }`}
+              >
+                <div
+                  data-module-header
+                  className="flex items-center justify-between gap-2 border-b border-[var(--p-border)] bg-white/[0.02] px-4 py-3"
+                >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
+                    {canReorder && (
+                      <span
+                        draggable
+                        onDragStart={(e) => {
+                          setDraggingModId(mod.id);
+                          lastDragSwapRef.current = 0;
+                          dragClientYRef.current = e.clientY;
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", mod.id);
+                          const headerEl = e.currentTarget.closest(
+                            "[data-module-header]"
+                          ) as HTMLElement | null;
+                          if (headerEl) {
+                            const rect = headerEl.getBoundingClientRect();
+                            e.dataTransfer.setDragImage(
+                              headerEl,
+                              Math.max(16, e.clientX - rect.left),
+                              Math.max(16, e.clientY - rect.top)
+                            );
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDraggingModId(null);
+                        }}
+                        title="Arraste para reordenar o módulo"
+                        aria-label="Arraste para reordenar o módulo"
+                        className="hidden h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded-[5px] text-[var(--p-muted)]/70 transition hover:bg-white/[0.06] hover:text-white active:cursor-grabbing sm:inline-flex"
+                      >
+                        <GripVertical className="h-3.5 w-3.5" />
+                      </span>
+                    )}
                     <button
                       type="button"
                       aria-expanded={isOpen}
@@ -831,15 +1249,42 @@ export default function EditCoursePage() {
                       className="min-w-0 flex-1 max-w-md rounded-[6px] border border-transparent bg-transparent px-2 py-1 text-sm font-medium text-white hover:border-[var(--p-border)] focus:border-[var(--p-accent)] focus:bg-[var(--p-bg)] focus:outline-none"
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))
-                    }
-                    className="font-mono-num shrink-0 text-xs text-[var(--p-muted)] hover:text-white cursor-pointer"
-                  >
-                    {mod.lessons.length} {mod.lessons.length === 1 ? "aula" : "aulas"}
-                  </button>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedModules((prev) => ({ ...prev, [mod.id]: !prev[mod.id] }))
+                      }
+                      className="font-mono-num shrink-0 text-xs text-[var(--p-muted)] hover:text-white cursor-pointer"
+                    >
+                      {mod.lessons.length} {mod.lessons.length === 1 ? "aula" : "aulas"}
+                    </button>
+                    {canReorder && (
+                      <div className="inline-flex items-center overflow-hidden rounded-[6px] border border-[var(--p-border)] bg-[var(--p-bg)]">
+                        <button
+                          type="button"
+                          onClick={() => moveModule(mod.id, -1)}
+                          disabled={modIdx === 0}
+                          aria-label="Mover módulo para cima"
+                          title="Mover módulo para cima"
+                          className="flex h-7 w-7 items-center justify-center text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--p-muted)] cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="h-4 w-px bg-[var(--p-border)]" aria-hidden="true" />
+                        <button
+                          type="button"
+                          onClick={() => moveModule(mod.id, 1)}
+                          disabled={modIdx === orderedModules.length - 1}
+                          aria-label="Mover módulo para baixo"
+                          title="Mover módulo para baixo"
+                          className="flex h-7 w-7 items-center justify-center text-[var(--p-muted)] transition hover:bg-white/[0.06] hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[var(--p-muted)] cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {isOpen && (
@@ -933,6 +1378,257 @@ export default function EditCoursePage() {
           </div>
         </div>
       )}
+
+      <AnimatedModal
+        open={bulkModalOpen}
+        canClose={!bulkApplying}
+        onClose={() => setBulkModalOpen(false)}
+        ariaLabel="Renomear aulas em lote"
+      >
+        <form
+          onSubmit={handleApplyBulkRename}
+          className="surface-card flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden shadow-2xl"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--p-border)] px-5 py-4 sm:px-6">
+            <div className="flex items-center gap-2">
+              <Wand2 className="h-4 w-4 text-[var(--p-accent)]" />
+              <h2 className="text-base font-medium text-white">Renomear aulas em lote</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBulkModalOpen(false)}
+              disabled={bulkApplying}
+              aria-label="Fechar"
+              className="text-[var(--p-muted)] hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4 sm:px-6">
+          {diff.totalChanges > 0 && (
+            <p className="rounded-[8px] border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+              Você tem alterações manuais não salvas nesta página. Aplicar o renomeio em lote
+              recarregará o curso e descartará esses rascunhos — salve antes se quiser mantê-los.
+            </p>
+          )}
+            {course.modules.length > 1 && (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">Aplicar em</label>
+                <select
+                  value={bulkModuleId}
+                  onChange={(e) => setBulkModuleId(e.target.value)}
+                  className="field-input text-xs"
+                >
+                  <option value="">
+                    Todo o curso ({course.modules.reduce((acc, m) => acc + m.lessons.length, 0)} aulas)
+                  </option>
+                  {course.modules.map((mod) => (
+                    <option key={mod.id} value={mod.id}>
+                      {mod.title} ({mod.lessons.length} {mod.lessons.length === 1 ? "aula" : "aulas"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <SlidingTabs
+              size="compact"
+              ariaLabel="Tipo de renomeio em lote"
+              value={bulkMode}
+              onChange={(v) => setBulkMode(v as BulkRenameMode)}
+              items={[
+                { key: "replace", label: "Remover / Substituir" },
+                { key: "add_prefix", label: "Adicionar prefixo" },
+                { key: "add_suffix", label: "Adicionar sufixo" },
+              ]}
+            />
+
+            {bulkMode === "replace" ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-white/80">
+                    Texto para localizar
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    maxLength={255}
+                    value={bulkFind}
+                    onChange={(e) => setBulkFind(e.target.value)}
+                    placeholder="Ex: [@GrupoCursos] ou | Curso Completo"
+                    className="field-input text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-white/80">
+                    Substituir por <span className="font-normal text-[var(--p-muted)]">(deixe vazio para remover)</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={255}
+                    value={bulkReplace}
+                    onChange={(e) => setBulkReplace(e.target.value)}
+                    placeholder="Vazio = remove o trecho encontrado"
+                    className="field-input text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-white/80">Onde procurar</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { key: "anywhere", label: "Em qualquer parte" },
+                        { key: "prefix", label: "Apenas no início" },
+                        { key: "suffix", label: "Apenas no fim" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setBulkPosition(opt.key)}
+                        className={`rounded-[6px] border px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                          bulkPosition === opt.key
+                            ? "border-[var(--p-accent)]/50 bg-[var(--p-accent)]/12 text-[var(--p-accent)]"
+                            : "border-[var(--p-border)] bg-[var(--p-bg)] text-[var(--p-muted)] hover:text-white"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-white/80 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkCaseSensitive}
+                    onChange={(e) => setBulkCaseSensitive(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-[var(--p-border)] accent-[var(--p-accent)]"
+                  />
+                  Diferenciar maiúsculas e minúsculas
+                </label>
+              </div>
+            ) : (
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-white/80">
+                  {bulkMode === "add_prefix"
+                    ? "Prefixo para adicionar no início"
+                    : "Sufixo para adicionar no fim"}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  maxLength={255}
+                  value={bulkText}
+                  onChange={(e) => setBulkText(e.target.value)}
+                  placeholder={
+                    bulkMode === "add_prefix" ? 'Ex: "Módulo 1 - "' : 'Ex: " (Atualizado)"'
+                  }
+                  className="field-input text-xs"
+                />
+              </div>
+            )}
+
+            {/* Live Preview */}
+            <div className="rounded-[8px] border border-[var(--p-border)] bg-[var(--p-bg)] p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono-num text-[10px] uppercase tracking-wider text-[var(--p-muted)]">
+                  Pré-visualização
+                </span>
+                <span className="font-mono-num text-[11px] font-medium text-[var(--p-accent)]">
+                  {bulkPreview.totalAffected === 0
+                    ? "Nenhuma aula afetada"
+                    : bulkPreview.totalAffected === 1
+                      ? "1 aula será alterada"
+                      : `${bulkPreview.totalAffected} aulas serão alteradas`}
+                </span>
+              </div>
+
+              {bulkPreview.samples.length > 0 ? (
+                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1 text-[11px]">
+                  {bulkPreview.samples.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-[6px] border border-white/[0.05] bg-white/[0.02] px-2.5 py-1.5"
+                    >
+                      <p className="truncate text-[var(--p-muted)] line-through">{item.before}</p>
+                      <p className="mt-0.5 flex items-center gap-1.5 truncate font-medium text-white">
+                        <ArrowRight className="h-3 w-3 shrink-0 text-[var(--p-accent)]" />
+                        <span className="truncate">{item.after}</span>
+                      </p>
+                    </div>
+                  ))}
+                  {bulkPreview.totalAffected > bulkPreview.samples.length && (
+                    <p className="font-mono-num pt-0.5 text-center text-[10px] text-[var(--p-muted)]">
+                      e mais {bulkPreview.totalAffected - bulkPreview.samples.length} aula(s)...
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--p-muted)]">
+                  {bulkMode === "replace"
+                    ? bulkFind
+                      ? "Nenhuma aula corresponde ao texto informado."
+                      : "Digite um texto acima para ver quais aulas serão alteradas."
+                    : "Digite o texto acima para pré-visualizar o resultado."}
+                </p>
+              )}
+
+              {bulkPreview.skippedEmpty > 0 && (
+                <p className="text-[11px] text-amber-300/90">
+                  {bulkPreview.skippedEmpty}{" "}
+                  {bulkPreview.skippedEmpty === 1
+                    ? "aula seria zerada e será mantida intacta."
+                    : "aulas ficariam sem título e serão mantidas intactas."}
+                </p>
+              )}
+            </div>
+
+            {bulkError && (
+              <p className="rounded-[8px] border border-red-400/30 bg-red-400/10 px-3 py-2 text-xs text-red-300">
+                {bulkError}
+              </p>
+            )}
+          </div>
+
+          <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--p-border)] px-5 py-3.5 sm:px-6">
+            <button
+              type="button"
+              onClick={() => setBulkModalOpen(false)}
+              disabled={bulkApplying}
+              className="btn-secondary !min-h-[36px] text-xs"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={bulkApplying || bulkPreview.totalAffected === 0}
+              className="btn-primary !min-h-[36px] text-xs"
+            >
+              {bulkApplying ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Aplicando...
+                </>
+              ) : (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  {bulkPreview.totalAffected === 0
+                    ? "Aplicar"
+                    : bulkPreview.totalAffected === 1
+                      ? "Aplicar em 1 aula"
+                      : `Aplicar em ${bulkPreview.totalAffected} aulas`}
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+      </AnimatedModal>
 
       <ConfirmModal
         open={confirmDeleteOpen}
