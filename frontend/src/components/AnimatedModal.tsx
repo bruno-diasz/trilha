@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 interface AnimatedModalProps {
   open: boolean;
@@ -86,11 +87,11 @@ export function AnimatedModal({
     };
   }, []);
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === "undefined") return null;
 
   const stateClass = phase === "open" ? "is-open" : phase === "closing" ? "is-closing" : "";
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -98,14 +99,17 @@ export function AnimatedModal({
       onClick={() => {
         if (canClose && onClose) onClose();
       }}
-      className={`t-modal-backdrop fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-3 backdrop-blur-sm sm:p-4 ${backdropClassName} ${stateClass}`}
+      className={`t-modal-backdrop fixed inset-0 z-[80] overflow-y-auto overscroll-contain p-3 backdrop-blur-sm sm:p-4 ${backdropClassName} ${stateClass}`}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`t-modal my-auto flex w-full justify-center ${stateClass}`}
-      >
-        {children}
+      <div className="flex min-h-full w-full items-center justify-center">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`t-modal flex w-full justify-center ${stateClass}`}
+        >
+          {children}
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
