@@ -99,6 +99,17 @@ type ImportModalTarget =
 
 const ACTIVE_IMPORT_JOB_STORAGE_KEY = "trilha_active_import_job_id";
 
+function formatImportLogTime(ts: string): string {
+  if (!ts || /^\d{2}:\d{2}:\d{2}$/.test(ts)) return ts;
+  const parsed = new Date(ts);
+  if (Number.isNaN(parsed.getTime())) return ts;
+  return parsed.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 export default function AdminPage() {
   const { user, refreshUser } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>("import");
@@ -1085,7 +1096,9 @@ export default function AdminPage() {
                   <div className="font-mono-num max-h-36 space-y-1 overflow-y-auto pr-1 text-[11px] leading-relaxed">
                     {activeImportJob.logs.map((entry, idx) => (
                       <div key={`${entry.ts}-${idx}`} className="flex items-start gap-2">
-                        <span className="shrink-0 text-[var(--p-muted)]">[{entry.ts}]</span>
+                        <span className="shrink-0 text-[var(--p-muted)]">
+                          [{formatImportLogTime(entry.ts)}]
+                        </span>
                         <span
                           className={
                             entry.level === "error"

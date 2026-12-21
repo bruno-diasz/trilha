@@ -26,7 +26,7 @@ class ImportJob:
     def add_log(self, message: str, level: str = "info") -> None:
         self.logs.append(
             {
-                "ts": datetime.now(timezone.utc).strftime("%H:%M:%S"),
+                "ts": datetime.now(timezone.utc).isoformat(),
                 "level": level,
                 "message": message,
             }
