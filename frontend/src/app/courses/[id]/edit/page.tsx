@@ -30,6 +30,7 @@ import {
 } from "@/components/AccessSelector";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
+import { LazyMount, LoadMoreSentinel } from "@/components/LazyMount";
 import { useAuth } from "@/components/AuthProvider";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { clearViewCache } from "@/lib/viewCache";
@@ -41,8 +42,8 @@ interface LessonDraft {
   is_hidden: boolean;
 }
 
-const EDIT_LARGE_COURSE_THRESHOLD = 80;
 const EDIT_MODULE_PAGE_SIZE = 50;
+const EDIT_ROW_PX = 55;
 
 const EditLessonRow = memo(function EditLessonRow({
   lesson,
@@ -177,20 +178,14 @@ export default function EditCoursePage() {
     setAllowedUserIds(c.allowed_user_ids || []);
 
     const modMap: Record<string, string> = {};
-    let totalLessons = 0;
+    const nextExpanded: Record<string, boolean> = {};
     for (const mod of c.modules) {
       modMap[mod.id] = mod.title;
-      totalLessons += mod.lessons.length;
+      nextExpanded[mod.id] = true;
     }
     setModuleTitles(modMap);
     setLessonDrafts({});
     setModuleVisibleLimits({});
-
-    const nextExpanded: Record<string, boolean> = {};
-    const expandByDefault = totalLessons <= EDIT_LARGE_COURSE_THRESHOLD || c.modules.length === 1;
-    for (const mod of c.modules) {
-      nextExpanded[mod.id] = expandByDefault;
-    }
     setExpandedModules(nextExpanded);
     clearPendingCover();
   }, [clearPendingCover]);
@@ -848,52 +843,45 @@ export default function EditCoursePage() {
                 </div>
 
                 {isOpen && (
-                  <div className="divide-y divide-white/[0.06]">
-                    {visibleLessons.map((lesson) => (
-                      <EditLessonRow
-                        key={lesson.id}
-                        lesson={lesson}
-                        fallbackModuleId={mod.id}
-                        draft={lessonDrafts[lesson.id]}
-                        moduleOptions={moduleOptions}
-                        onUpdate={updateLessonDraft}
-                      />
-                    ))}
+                  <LazyMount
+                    placeholderHeight={
+                      Math.min(mod.lessons.length, EDIT_MODULE_PAGE_SIZE) * EDIT_ROW_PX
+                    }
+                  >
+                    {() => (
+                      <div className="divide-y divide-white/[0.06]">
+                        {visibleLessons.map((lesson) => (
+                          <EditLessonRow
+                            key={lesson.id}
+                            lesson={lesson}
+                            fallbackModuleId={mod.id}
+                            draft={lessonDrafts[lesson.id]}
+                            moduleOptions={moduleOptions}
+                            onUpdate={updateLessonDraft}
+                          />
+                        ))}
 
-                    {remaining > 0 && (
-                      <div className="flex flex-wrap items-center justify-center gap-2 bg-white/[0.01] px-4 py-3">
-                        <span className="font-mono-num text-xs text-[var(--p-muted)]">
-                          Mostrando {visibleLessons.length} de {mod.lessons.length} aulas
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setModuleVisibleLimits((prev) => ({
-                              ...prev,
-                              [mod.id]: (prev[mod.id] ?? EDIT_MODULE_PAGE_SIZE) + EDIT_MODULE_PAGE_SIZE,
-                            }))
-                          }
-                          className="btn-secondary !min-h-[32px] text-xs"
-                        >
-                          Carregar mais {Math.min(EDIT_MODULE_PAGE_SIZE, remaining)}
-                        </button>
-                        {remaining > EDIT_MODULE_PAGE_SIZE && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setModuleVisibleLimits((prev) => ({
-                                ...prev,
-                                [mod.id]: (prev[mod.id] ?? EDIT_MODULE_PAGE_SIZE) + 250,
-                              }))
-                            }
-                            className="btn-secondary !min-h-[32px] text-xs"
-                          >
-                            +{Math.min(250, remaining)} aulas
-                          </button>
+                        {remaining > 0 && (
+                          <div className="flex flex-col items-center gap-2 bg-white/[0.01] px-4 py-3">
+                            <LoadMoreSentinel
+                              key={visibleLessons.length}
+                              onVisible={() =>
+                                setModuleVisibleLimits((prev) => ({
+                                  ...prev,
+                                  [mod.id]:
+                                    (prev[mod.id] ?? EDIT_MODULE_PAGE_SIZE) + EDIT_MODULE_PAGE_SIZE,
+                                }))
+                              }
+                            />
+                            <span className="font-mono-num inline-flex items-center gap-2 text-xs text-[var(--p-muted)]">
+                              <span className="h-3 w-3 animate-spin rounded-full border border-[var(--p-accent)] border-t-transparent" />
+                              Mostrando {visibleLessons.length} de {mod.lessons.length} aulas
+                            </span>
+                          </div>
                         )}
                       </div>
                     )}
-                  </div>
+                  </LazyMount>
                 )}
               </div>
             );

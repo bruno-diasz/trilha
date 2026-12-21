@@ -45,15 +45,22 @@ import { YouTubePlayer } from "@/components/YouTubePlayer";
 import { NotesPanel } from "@/components/NotesPanel";
 import { FlashcardsPanel } from "@/components/FlashcardsPanel";
 import { ConfirmModal } from "@/components/ConfirmModal";
+import { LazyMount, LoadMoreSentinel } from "@/components/LazyMount";
 import { RichDescription } from "@/components/RichDescription";
 import { SlidingTabs } from "@/components/SlidingTabs";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { formatBytes, formatDuration, formatHumanDuration } from "@/lib/format";
 
+// Above this many lessons, modules render conditionally (no CSS accordion keeping hidden DOM alive)
 const LARGE_COURSE_THRESHOLD = 100;
+// Lessons added per infinite-scroll batch inside a module
 const OVERVIEW_PAGE_SIZE = 48;
 const SIDEBAR_WINDOW_SIZE = 60;
 const MATERIALS_PAGE_SIZE = 60;
+// Rough heights used to reserve space for modules that are not mounted yet
+const OVERVIEW_LIST_ROW_PX = 49;
+const OVERVIEW_GRID_ROW_PX = 240;
+const SIDEBAR_ROW_PX = 58;
 
 interface CourseMaterialFile {
   id: string;
@@ -74,29 +81,6 @@ interface CourseMaterialLink {
   lesson_code?: string | null;
   lesson_title: string;
   module_title: string;
-}
-
-function LoadMoreSentinel({ onVisible }: { onVisible: () => void }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const cbRef = useRef(onVisible);
-  cbRef.current = onVisible;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          cbRef.current();
-        }
-      },
-      { rootMargin: "420px 0px" }
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  return <div ref={ref} className="h-1 w-full" aria-hidden="true" />;
 }
 
 const OverviewLessonRow = memo(function OverviewLessonRow({
@@ -474,6 +458,7 @@ export default function CoursePlayerPage() {
     links: CourseMaterialLink[];
   }>({ files: [], links: [] });
   const initializedCourseIdRef = useRef<string | null>(null);
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
 
   const shouldOpenPlayer = Boolean(searchParams.get("lesson") || searchParams.get("play"));
   const [isPlayerMode, setIsPlayerMode] = useState<boolean>(shouldOpenPlayer);
@@ -586,24 +571,12 @@ export default function CoursePlayerPage() {
         setActiveLessonId(initialLessonId);
       }
 
-      // For large courses (>100 lessons with multiple modules), start with only the active module open
+      // Every module starts expanded; heavy modules only mount when scrolled near (LazyMount)
       if (initializedCourseIdRef.current !== data.id) {
         initializedCourseIdRef.current = data.id;
         setOverviewLimits({});
         setSidebarWindows({});
-        if (data.total_lessons > LARGE_COURSE_THRESHOLD && data.modules.length > 1) {
-          const ownerMod =
-            (initialLessonId &&
-              data.modules.find((m) => m.lessons.some((l) => l.id === initialLessonId))) ||
-            data.modules[0];
-          const initialCollapsed: Record<string, boolean> = {};
-          for (const mod of data.modules) {
-            initialCollapsed[mod.id] = ownerMod ? mod.id !== ownerMod.id : true;
-          }
-          setCollapsedModules(initialCollapsed);
-        } else {
-          setCollapsedModules({});
-        }
+        setCollapsedModules({});
       }
     });
   }, [user, loadCourse, searchParams]);
@@ -855,10 +828,10 @@ export default function CoursePlayerPage() {
     setActiveLessonId(lessonId);
   }, []);
 
-  const loadMoreOverviewLessons = useCallback((modId: string, step: number) => {
+  const loadMoreOverviewLessons = useCallback((modId: string) => {
     setOverviewLimits((prev) => ({
       ...prev,
-      [modId]: (prev[modId] ?? OVERVIEW_PAGE_SIZE) + step,
+      [modId]: (prev[modId] ?? OVERVIEW_PAGE_SIZE) + OVERVIEW_PAGE_SIZE,
     }));
   }, []);
 
@@ -874,11 +847,7 @@ export default function CoursePlayerPage() {
 
   const isLargeCourse = course.total_lessons > LARGE_COURSE_THRESHOLD;
   const hasActiveFilter = deferredLessonFilter.trim().length > 0;
-  const openOverviewModulesCount = filteredModules.reduce(
-    (acc, mod) => acc + (!collapsedModules[mod.id] || hasActiveFilter ? 1 : 0),
-    0
-  );
-  const defaultOverviewLimit = openOverviewModulesCount > 6 ? 24 : OVERVIEW_PAGE_SIZE;
+  const activeModuleId = activeLesson?.module_id ?? null;
 
   return (
     <div className="content-reveal mx-auto w-full max-w-[1360px] px-4 py-5 sm:px-8 sm:py-7">
@@ -1085,74 +1054,60 @@ export default function CoursePlayerPage() {
                 const isCollapsed = !!collapsedModules[mod.id] && !hasActiveFilter;
                 const isOpen = !isCollapsed;
                 const useSmoothCssAcc = !isLargeCourse;
-                const shouldBuildBody = useSmoothCssAcc || isOpen;
-                const limit = overviewLimits[mod.id] ?? defaultOverviewLimit;
-                const visibleLessons = shouldBuildBody
-                  ? mod.lessons.length > limit
-                    ? mod.lessons.slice(0, limit)
-                    : mod.lessons
-                  : [];
-                const remaining = mod.lessons.length - visibleLessons.length;
+                const limit = overviewLimits[mod.id] ?? OVERVIEW_PAGE_SIZE;
 
-                const lessonsBody = shouldBuildBody ? (
-                  <>
-                    {overviewLayout === "list" ? (
-                      <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
-                        {visibleLessons.map((lesson) => (
-                          <OverviewLessonRow
-                            key={lesson.id}
-                            lesson={lesson}
-                            isActive={lesson.id === activeLessonId}
-                            onSelect={handleSelectOverviewLesson}
-                          />
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                        {visibleLessons.map((lesson) => (
-                          <OverviewLessonCard
-                            key={lesson.id}
-                            lesson={lesson}
-                            fallbackCover={fallbackCoverUrl}
-                            isActive={lesson.id === activeLessonId}
-                            onSelect={handleSelectOverviewLesson}
-                          />
-                        ))}
-                      </div>
-                    )}
+                const renderLessonsBody = () => {
+                  const visibleLessons =
+                    mod.lessons.length > limit ? mod.lessons.slice(0, limit) : mod.lessons;
+                  const remaining = mod.lessons.length - visibleLessons.length;
+                  return (
+                    <>
+                      {overviewLayout === "list" ? (
+                        <div className="surface-card divide-y divide-[var(--p-border)] overflow-hidden">
+                          {visibleLessons.map((lesson) => (
+                            <OverviewLessonRow
+                              key={lesson.id}
+                              lesson={lesson}
+                              isActive={lesson.id === activeLessonId}
+                              onSelect={handleSelectOverviewLesson}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                          {visibleLessons.map((lesson) => (
+                            <OverviewLessonCard
+                              key={lesson.id}
+                              lesson={lesson}
+                              fallbackCover={fallbackCoverUrl}
+                              isActive={lesson.id === activeLessonId}
+                              onSelect={handleSelectOverviewLesson}
+                            />
+                          ))}
+                        </div>
+                      )}
 
-                    {remaining > 0 && (
-                      <div className="mt-4 flex flex-col items-center gap-2.5">
-                        {openOverviewModulesCount <= 2 && (
+                      {remaining > 0 && (
+                        <div className="mt-4 flex flex-col items-center gap-2">
                           <LoadMoreSentinel
-                            onVisible={() => loadMoreOverviewLessons(mod.id, OVERVIEW_PAGE_SIZE)}
+                            key={`${visibleLessons.length}-${overviewLayout}`}
+                            onVisible={() => loadMoreOverviewLessons(mod.id)}
                           />
-                        )}
-                        <div className="flex flex-wrap items-center justify-center gap-2">
-                          <span className="font-mono-num text-xs text-[var(--p-muted)]">
+                          <span className="font-mono-num inline-flex items-center gap-2 text-xs text-[var(--p-muted)]">
+                            <span className="h-3 w-3 animate-spin rounded-full border border-[var(--p-accent)] border-t-transparent" />
                             Mostrando {visibleLessons.length} de {mod.lessons.length} aulas
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => loadMoreOverviewLessons(mod.id, OVERVIEW_PAGE_SIZE)}
-                            className="btn-secondary !min-h-[34px] text-xs"
-                          >
-                            Carregar mais {Math.min(OVERVIEW_PAGE_SIZE, remaining)}
-                          </button>
-                          {remaining > OVERVIEW_PAGE_SIZE && (
-                            <button
-                              type="button"
-                              onClick={() => loadMoreOverviewLessons(mod.id, 240)}
-                              className="btn-secondary !min-h-[34px] text-xs"
-                            >
-                              +{Math.min(240, remaining)} aulas
-                            </button>
-                          )}
                         </div>
-                      </div>
-                    )}
-                  </>
-                ) : null;
+                      )}
+                    </>
+                  );
+                };
+
+                const placeholderCount = Math.min(mod.lessons.length, OVERVIEW_PAGE_SIZE);
+                const overviewPlaceholderPx =
+                  overviewLayout === "list"
+                    ? placeholderCount * OVERVIEW_LIST_ROW_PX
+                    : Math.ceil(placeholderCount / 4) * OVERVIEW_GRID_ROW_PX;
 
                 return (
                 <section key={mod.id} className={useSmoothCssAcc ? "t-acc" : ""} data-open={isOpen ? "true" : "false"}>
@@ -1181,10 +1136,14 @@ export default function CoursePlayerPage() {
 
                   {useSmoothCssAcc ? (
                     <div className="t-acc-panel">
-                      <div className="t-acc-panel-inner pt-4">{lessonsBody}</div>
+                      <div className="t-acc-panel-inner pt-4">{renderLessonsBody()}</div>
                     </div>
                   ) : (
-                    isOpen && <div className="content-reveal pt-4">{lessonsBody}</div>
+                    isOpen && (
+                      <LazyMount placeholderHeight={overviewPlaceholderPx}>
+                        {() => <div className="content-reveal pt-4">{renderLessonsBody()}</div>}
+                      </LazyMount>
+                    )
                   )}
                 </section>
                 );
@@ -1430,92 +1389,101 @@ export default function CoursePlayerPage() {
               </div>
             </div>
 
-            <div className="flex-1 divide-y divide-[var(--p-border)] overflow-y-auto">
+            <div
+              ref={sidebarScrollRef}
+              className="flex-1 divide-y divide-[var(--p-border)] overflow-y-auto"
+            >
               {filteredModules.map((mod) => {
                 const collapsed = !!collapsedModules[mod.id] && !hasActiveFilter;
                 const isOpen = !collapsed;
                 const useSmoothCssAcc = !isLargeCourse;
-                const shouldBuildSidebar = useSmoothCssAcc || isOpen;
 
-                const win = hasActiveFilter
-                  ? {
-                      start: 0,
-                      end: Math.min(
-                        mod.lessons.length,
-                        sidebarFilterLimits[mod.id] ?? SIDEBAR_WINDOW_SIZE
-                      ),
-                    }
-                  : sidebarWindows[mod.id] ?? {
-                      start: 0,
-                      end: Math.min(mod.lessons.length, SIDEBAR_WINDOW_SIZE),
-                    };
-                const safeStart = Math.max(0, Math.min(win.start, mod.lessons.length));
-                const safeEnd = Math.max(safeStart, Math.min(win.end, mod.lessons.length));
-                const visibleSidebarLessons = shouldBuildSidebar
-                  ? mod.lessons.slice(safeStart, safeEnd)
-                  : [];
-                const hiddenBefore = safeStart;
-                const hiddenAfter = mod.lessons.length - safeEnd;
+                const renderSidebarBody = () => {
+                  const win = hasActiveFilter
+                    ? {
+                        start: 0,
+                        end: Math.min(
+                          mod.lessons.length,
+                          sidebarFilterLimits[mod.id] ?? SIDEBAR_WINDOW_SIZE
+                        ),
+                      }
+                    : sidebarWindows[mod.id] ?? {
+                        start: 0,
+                        end: Math.min(mod.lessons.length, SIDEBAR_WINDOW_SIZE),
+                      };
+                  const safeStart = Math.max(0, Math.min(win.start, mod.lessons.length));
+                  const safeEnd = Math.max(safeStart, Math.min(win.end, mod.lessons.length));
+                  const visibleSidebarLessons = mod.lessons.slice(safeStart, safeEnd);
+                  const hiddenBefore = safeStart;
+                  const hiddenAfter = mod.lessons.length - safeEnd;
 
-                const sidebarBody = shouldBuildSidebar ? (
-                  <div className="divide-y divide-white/[0.05]">
-                    {hiddenBefore > 0 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSidebarWindows((prev) => ({
-                            ...prev,
-                            [mod.id]: {
-                              start: Math.max(0, safeStart - SIDEBAR_WINDOW_SIZE),
-                              end: safeEnd,
-                            },
-                          }))
-                        }
-                        className="font-mono-num w-full bg-white/[0.02] px-4 py-2.5 text-center text-[11px] text-[var(--p-accent)] transition hover:bg-white/[0.05] cursor-pointer"
-                      >
-                        Mostrar {Math.min(SIDEBAR_WINDOW_SIZE, hiddenBefore)} aulas anteriores ({hiddenBefore} acima)
-                      </button>
-                    )}
-
-                    {visibleSidebarLessons.map((lesson) => {
-                      const isActive = lesson.id === activeLessonId;
-                      return (
-                        <SidebarLessonRow
-                          key={lesson.id}
-                          lesson={lesson}
-                          isActive={isActive}
-                          itemRef={isActive ? activeLessonItemRef : null}
-                          onSelect={handleSelectSidebarLesson}
-                        />
-                      );
-                    })}
-
-                    {hiddenAfter > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (hasActiveFilter) {
-                            setSidebarFilterLimits((prev) => ({
-                              ...prev,
-                              [mod.id]: (prev[mod.id] ?? SIDEBAR_WINDOW_SIZE) + SIDEBAR_WINDOW_SIZE,
-                            }));
-                          } else {
+                  return (
+                    <div className="divide-y divide-white/[0.05]">
+                      {hiddenBefore > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
                             setSidebarWindows((prev) => ({
                               ...prev,
                               [mod.id]: {
-                                start: safeStart,
-                                end: Math.min(mod.lessons.length, safeEnd + SIDEBAR_WINDOW_SIZE),
+                                start: Math.max(0, safeStart - SIDEBAR_WINDOW_SIZE),
+                                end: safeEnd,
                               },
-                            }));
+                            }))
                           }
-                        }}
-                        className="font-mono-num w-full bg-white/[0.02] px-4 py-2.5 text-center text-[11px] text-[var(--p-accent)] transition hover:bg-white/[0.05] cursor-pointer"
-                      >
-                        Carregar mais {Math.min(SIDEBAR_WINDOW_SIZE, hiddenAfter)} aulas ({hiddenAfter} restantes)
-                      </button>
-                    )}
-                  </div>
-                ) : null;
+                          className="font-mono-num w-full bg-white/[0.02] px-4 py-2.5 text-center text-[11px] text-[var(--p-accent)] transition hover:bg-white/[0.05] cursor-pointer"
+                        >
+                          Mostrar {Math.min(SIDEBAR_WINDOW_SIZE, hiddenBefore)} aulas anteriores ({hiddenBefore} acima)
+                        </button>
+                      )}
+
+                      {visibleSidebarLessons.map((lesson) => {
+                        const isActive = lesson.id === activeLessonId;
+                        return (
+                          <SidebarLessonRow
+                            key={lesson.id}
+                            lesson={lesson}
+                            isActive={isActive}
+                            itemRef={isActive ? activeLessonItemRef : null}
+                            onSelect={handleSelectSidebarLesson}
+                          />
+                        );
+                      })}
+
+                      {hiddenAfter > 0 && (
+                        <div className="flex flex-col items-center gap-1 py-2.5">
+                          <LoadMoreSentinel
+                            key={`${safeEnd}-${hasActiveFilter ? "f" : "w"}`}
+                            rootRef={sidebarScrollRef}
+                            rootMargin="400px 0px"
+                            onVisible={() => {
+                              if (hasActiveFilter) {
+                                setSidebarFilterLimits((prev) => ({
+                                  ...prev,
+                                  [mod.id]: (prev[mod.id] ?? SIDEBAR_WINDOW_SIZE) + SIDEBAR_WINDOW_SIZE,
+                                }));
+                              } else {
+                                setSidebarWindows((prev) => ({
+                                  ...prev,
+                                  [mod.id]: {
+                                    start: safeStart,
+                                    end: Math.min(mod.lessons.length, safeEnd + SIDEBAR_WINDOW_SIZE),
+                                  },
+                                }));
+                              }
+                            }}
+                          />
+                          <span className="font-mono-num text-[10px] text-[var(--p-muted)]">
+                            {hiddenAfter} aulas abaixo
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                const sidebarPlaceholderPx =
+                  Math.min(mod.lessons.length, SIDEBAR_WINDOW_SIZE) * SIDEBAR_ROW_PX;
 
                 return (
                   <div key={mod.id} className={useSmoothCssAcc ? "t-acc" : ""} data-open={isOpen ? "true" : "false"}>
@@ -1547,10 +1515,19 @@ export default function CoursePlayerPage() {
 
                     {useSmoothCssAcc ? (
                       <div className="t-acc-panel">
-                        <div className="t-acc-panel-inner">{sidebarBody}</div>
+                        <div className="t-acc-panel-inner">{renderSidebarBody()}</div>
                       </div>
                     ) : (
-                      isOpen && sidebarBody
+                      isOpen && (
+                        <LazyMount
+                          placeholderHeight={sidebarPlaceholderPx}
+                          rootRef={sidebarScrollRef}
+                          rootMargin="500px 0px"
+                          forceMount={mod.id === activeModuleId}
+                        >
+                          {renderSidebarBody}
+                        </LazyMount>
+                      )
                     )}
                   </div>
                 );
